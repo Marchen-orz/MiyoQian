@@ -5,6 +5,7 @@ const gameOptions = [
   ["honkai3rd", "崩坏3"],
   ["tears", "未定事件簿"],
   ["honkai2", "崩坏学园2"],
+  ["planet", "星布谷地"],
 ];
 
 const cloudGameOptions = [
@@ -84,7 +85,8 @@ const bbsForumOptions = [
   ["1", "崩坏3"],
   ["3", "崩坏学园2"],
   ["4", "未定事件簿"],
-  ["9", "崩坏：因缘精灵"]
+  ["9", "崩坏：因缘精灵"],
+  ["10", "星布谷地"],
 ];
 const defaultBbsForums = ["5", "2"];
 

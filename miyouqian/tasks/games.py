@@ -125,19 +125,26 @@ class GameCheckin:
                         self._add(messages, f"{nickname}({uid}) 今日已签到，奖励 {reward}")
                         success.append(f"{label} 已签到 {reward}")
                         continue
-                    if result.get("retcode") == 0 and (result.get("data") or {}).get("success") != 1:
-                        reward = describe_award(awards, day_index + 1)
-                        self._add(messages, f"{nickname}({uid}) 签到成功，奖励 {reward}")
-                        success.append(f"{label} {reward}")
+                    sign_data = result.get("data") or {}
+                    if result.get("retcode") != 0 or sign_data.get("success") == 1:
+                        if not captcha.is_enabled(self.config):
+                            self._add(messages, f"{nickname}({uid}) 触发验证码，本次跳过")
+                        else:
+                            reason = f"{result.get('message')}({result.get('retcode')})"
+                            self._add(messages, f"{nickname}({uid}) 验证码处理后仍失败: {reason}")
+                        failed.append(f"{label} 触发验证码")
                         continue
-                    if not captcha.is_enabled(self.config):
-                        self._add(messages, f"{nickname}({uid}) 触发验证码，本次跳过")
-                    else:
-                        reason = f"{result.get('message')}({result.get('retcode')})"
-                        self._add(messages, f"{nickname}({uid}) 验证码处理后仍失败: {reason}")
-                    failed.append(f"{label} 触发验证码")
-                    continue
-                reward = describe_award(awards, day_index + 1)
+                award_index = day_index + 1
+                if game_key == "planet":
+                    # 星布谷地触发 v4 验证时也可能返回 retcode=0，以查询到的签到状态为准。
+                    confirmed = self._get_info(game, role)
+                    if not confirmed.get("is_sign"):
+                        reason = "触发验证码，未确认签到" if sign_data.get("gt_result") else "未确认签到结果"
+                        self._add(messages, f"{nickname}({uid}) {reason}")
+                        failed.append(f"{label} {reason}")
+                        continue
+                    award_index = int(confirmed.get("total_sign_day") or 1) - 1
+                reward = describe_award(awards, award_index)
                 self._add(messages, f"{nickname}({uid}) 签到成功，奖励 {reward}")
                 success.append(f"{label} {reward}")
             except Exception as exc:

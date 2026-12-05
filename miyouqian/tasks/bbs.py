@@ -49,6 +49,11 @@ class BbsTasks:
         received = int(state.get("already_received_points") or 0)
         total = int(state.get("total_points") or 0)
         task_flags = self._task_flags(state)
+        sign_forums = self.bbs_config.get("forums", [5, 2])
+        if task_flags["sign"]:
+            # 米游币任务完成后，已勾选的星布谷地社区仍可单独签到。
+            sign_forums = [forum_id for forum_id in sign_forums if int(forum_id) == c.PLANET_BBS_GID]
+            task_flags["sign"] = not sign_forums
         possible_today = received + can_get
         self._add(messages, f"米游币今日进度：已获得 {received}，还可获得 {can_get}，预计总共可获得 {possible_today}")
         # 没勾选的任务记为跳过；账号没有某个任务或米游币已拿满时，已勾选且未确认完成的任务仍照常执行（用于获取社区经验），不算失败
@@ -67,7 +72,7 @@ class BbsTasks:
             self._add(messages, f"米游币任务汇总：成功 0，失败 0，跳过 {len(skipped)}，今日总共可获得 {possible_today}，实际已获得 {received}，本次新增 0")
             return messages
         if self.bbs_config.get("checkin", True) and not task_flags["sign"]:
-            result = self._community_sign()
+            result = self._community_sign(sign_forums)
             messages.extend(result["messages"])
             success.extend(result["success"])
             failed.extend(result["failed"])
@@ -193,12 +198,12 @@ class BbsTasks:
                 flags[num_key] = max(int(flags[num_key]) - int(mission.get("happened_times") or 0), 0)
         return flags
 
-    def _community_sign(self) -> dict[str, list[str]]:
+    def _community_sign(self, forum_ids: list[int]) -> dict[str, list[str]]:
         messages: list[str] = []
         success: list[str] = []
         failed: list[str] = []
         headers = self._headers()
-        for forum_id in self.bbs_config.get("forums", [5, 2]):
+        for forum_id in forum_ids:
             forum = c.BBS_FORUMS.get(int(forum_id))
             if not forum:
                 continue

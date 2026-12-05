@@ -122,6 +122,14 @@ GAMES = {
         "act_id": "e202203291431091",
         **luna_endpoints(TAKUMI_API, "bh2"),
     },
+    "planet": {
+        "name": "星布谷地",
+        "role": "种星人",
+        "game_biz": "hyg_cn",
+        "act_id": "e202611241658231",
+        **luna_endpoints(TAKUMI_API, "hyg"),
+        "sign_url": f"{TAKUMI_API}/event/luna/hyg/sign?lang=zh-cn",
+    },
 }
 
 CLOUD_GAMES = {
@@ -193,6 +201,7 @@ CLOUD_GAME_DISABLED_REASONS = {
     "starrail": "云星穹铁道是版本更新赠送 600 分钟，不需要每日签到获取时长",
 }
 
+PLANET_BBS_GID = 10
 BBS_FORUMS = {
     1: {"id": "1", "forum_id": "1", "name": "崩坏3"},
     2: {"id": "2", "forum_id": "26", "name": "原神"},
@@ -202,4 +211,5 @@ BBS_FORUMS = {
     6: {"id": "6", "forum_id": "52", "name": "崩坏：星穹铁道"},
     8: {"id": "8", "forum_id": "57", "name": "绝区零"},
     9: {"id": "9", "forum_id": "948", "name": "崩坏：因缘精灵"},
+    PLANET_BBS_GID: {"id": str(PLANET_BBS_GID), "forum_id": "950", "name": "星布谷地"},
 }
