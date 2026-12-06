@@ -116,6 +116,27 @@
         </div>
       </header>
 
+      <div class="update-banner is-hidden" id="updateBanner" role="status" aria-live="polite">
+        <div class="update-banner-main">
+          <span class="update-banner-icon" aria-hidden="true">
+            <svg><use href="#i-download"></use></svg>
+          </span>
+          <div class="update-banner-copy">
+            <div class="update-banner-title">
+              <strong id="updateBannerTitle">发现新版本</strong>
+              <span class="update-banner-tag is-hidden" id="updateBannerTag">已推送提醒</span>
+            </div>
+            <p class="update-banner-desc" id="updateBannerDesc"></p>
+          </div>
+        </div>
+        <div class="update-banner-actions">
+          <button class="primary" type="button" data-update-action="open">查看更新</button>
+          <button class="ghost icon-only" type="button" data-update-action="dismiss-banner" title="本次暂不提醒">
+            <svg><use href="#i-x"></use></svg>
+          </button>
+        </div>
+      </div>
+
       <section class="view-panel" data-view-panel="dashboard">
         <section class="status-grid" aria-label="运行状态">
           <div class="metric">

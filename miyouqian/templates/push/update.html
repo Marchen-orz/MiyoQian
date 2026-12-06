@@ -1,0 +1,48 @@
+<div style="margin:0;padding:0;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',Arial,sans-serif;color:#102033;">
+  <div style="padding:18px 18px 16px;border-bottom:1px solid #d8e4ef;background:#f1f7fc;">
+    <div style="font-size:13px;color:#0d6ed6;margin-bottom:8px;font-weight:700;">米游签版本更新提醒</div>
+    <div style="font-size:22px;font-weight:800;line-height:1.3;color:#102033;">{{title}}</div>
+    <div style="margin-top:12px;">
+      <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#fff4d8;color:#a86d12;font-size:12px;font-weight:700;border:1px solid #f4da93;">发现新版本</span>
+      <span style="margin-left:8px;color:#627389;font-size:13px;">{{time}}</span>
+    </div>
+  </div>
+
+  <div style="padding:14px 18px 18px;">
+    <div style="border:1px solid #d8e4ef;border-radius:10px;padding:14px 16px;background:#ffffff;margin-bottom:14px;">
+      <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:12px;font-size:13px;">
+        <div>
+          <div style="color:#627389;margin-bottom:3px;">当前版本</div>
+          <div style="font-weight:700;font-family:Consolas,'SFMono-Regular',Menlo,monospace;color:#102033;">{{local_commit}}</div>
+        </div>
+        <div>
+          <div style="color:#627389;margin-bottom:3px;">最新版本</div>
+          <div style="font-weight:700;font-family:Consolas,'SFMono-Regular',Menlo,monospace;color:#0d6ed6;">{{remote_commit}}</div>
+        </div>
+        <div>
+          <div style="color:#627389;margin-bottom:3px;">部署方式</div>
+          <div style="font-weight:700;color:#102033;">{{mode_label}}</div>
+        </div>
+        <div>
+          <div style="color:#627389;margin-bottom:3px;">检测来源</div>
+          <div style="font-weight:700;color:#102033;">{{source}}</div>
+        </div>
+      </div>
+      <div style="border-top:1px solid #edf3f8;margin-top:12px;padding-top:12px;">
+        <div style="color:#627389;font-size:12px;margin-bottom:4px;">最新提交说明</div>
+        <div style="font-size:14px;font-weight:700;color:#102033;line-height:1.5;">{{commit_message}}</div>
+      </div>
+    </div>
+
+    {{commits_html}}
+
+    <div style="padding:12px 14px;border-radius:8px;background:#f1f7fc;border:1px solid #d8e4ef;font-size:13px;line-height:1.65;color:#102033;">
+      <strong>更新方式：</strong>{{update_hint}}
+      {{commit_link_html}}
+    </div>
+  </div>
+
+  <div style="padding:14px 18px 18px;border-top:1px solid #d8e4ef;background:#f1f7fc;font-size:12px;color:#627389;text-align:center;">
+    米游签 · 如不需要版本更新推送，可在 Web 控制台「版本更新」卡片中关闭
+  </div>
+</div>

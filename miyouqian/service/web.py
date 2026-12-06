@@ -41,6 +41,7 @@ from ..core.config import (
     normalize_push_channels,
     preserve_shop_plan_runtime,
     save_config,
+    update_notify_state_path,
     validate_unique_account_uids,
 )
 from ..core.http import ApiClient
@@ -53,7 +54,7 @@ from ..overseas.checkin import probe_hoyolab_cookie
 from ..overseas.cookie import parse_hoyolab_cookie
 from ..tasks.shop_exchange import BJT, ShopExchange
 from .exchange_scheduler import ExchangeScheduler
-from .notifier import send_push, send_task_push, send_exchange_push, push_channels
+from .notifier import send_push, send_task_push, send_exchange_push, send_update_push, push_channels
 from .runner import run_tasks
 from .scheduler import DailyScheduler
 
@@ -70,6 +71,11 @@ QQ_BIND_TIMEOUT = 90
 AVATAR_CACHE_SECONDS = 24 * 3600
 AVATAR_RETRY_SECONDS = 300
 AVATAR_MAX_UIDS = 20
+
+# 自动检查更新：启动延迟、失败重试间隔、进入页面自动检测的防抖窗口
+UPDATE_STARTUP_DELAY_SECONDS = 2.0
+UPDATE_RETRY_ON_ERROR_SECONDS = 15 * 60
+UPDATE_PAGE_CHECK_COOLDOWN_SECONDS = 30.0
 
 # ---------------------------------------------------------------------------
 # 密码认证工具
@@ -132,12 +138,24 @@ class WebApp:
         self._sessions: dict[str, float] = {}
         # uid -> (过期时间, 头像地址)，空地址表示这次没取到
         self._avatar_cache: dict[str, tuple[float, str]] = {}
+        self._update_stop = threading.Event()
+        self._update_wake = threading.Event()
+        self._update_thread: threading.Thread | None = None
+        self._update_check_lock = threading.Lock()
+        self._last_update_check_monotonic = 0.0
+        self._next_update_check_monotonic = 0.0
+        self._update_last_logged_commit = ""
+        self._update_last_notified_commit = self._load_notified_commit()
         self.update_state: dict[str, Any] = {
             "running": False,
+            "checking": False,
             "status": "idle",
             "message": "",
             "check": None,
             "result": None,
+            "last_error": "",
+            "next_check_at": "",
+            "notified_commit": self._update_last_notified_commit,
         }
         self._server: ThreadingHTTPServer | None = None
         self._restart_requested = False
@@ -207,27 +225,80 @@ class WebApp:
     def start(self) -> None:
         self.scheduler.start()
         self.exchange_scheduler.start()
-        if (self.config.get("update") or {}).get("check_on_start", True):
-            threading.Thread(
-                target=self._startup_update_check,
-                name="miyouqian-update-check",
+        self._update_stop.clear()
+        self._update_wake.clear()
+        if not (self._update_thread and self._update_thread.is_alive()):
+            self._update_thread = threading.Thread(
+                target=self._update_check_loop,
+                name="miyouqian-update-watcher",
                 daemon=True,
-            ).start()
+            )
+            self._update_thread.start()
 
-    def _startup_update_check(self) -> None:
-        time.sleep(2.0)
-        try:
-            info = self.check_update(silent=True)
-            if info.get("has_update"):
-                remote = info.get("remote") or {}
-                self.log(
-                    f"检测到新版本 {remote.get('short_commit', '')}（{remote.get('commit_message', '')}），可在「版本更新」面板一键更新",
-                    "update",
-                )
-        except Exception as exc:
-            self.log(f"启动检查更新失败: {exc}", "update")
+    def _update_interval_seconds(self) -> int:
+        with self.lock:
+            cfg = self.config.get("update") or {}
+            hours = int(cfg.get("check_interval_hours", 6) or 6)
+        return max(1, min(168, hours)) * 3600
+
+    def _set_next_update_check(self, delay_seconds: float | None) -> None:
+        if delay_seconds is None:
+            with self.lock:
+                self._next_update_check_monotonic = 0.0
+                self.update_state["next_check_at"] = ""
+            return
+        delay = max(0.0, float(delay_seconds))
+        next_wall = datetime.fromtimestamp(time.time() + delay).strftime("%Y-%m-%d %H:%M:%S")
+        with self.lock:
+            self._next_update_check_monotonic = time.monotonic() + delay
+            self.update_state["next_check_at"] = next_wall
+
+    def _update_check_loop(self) -> None:
+        if self._update_stop.wait(timeout=UPDATE_STARTUP_DELAY_SECONDS):
+            return
+        while not self._update_stop.is_set():
+            with self.lock:
+                cfg = copy.deepcopy(self.config.get("update") or {})
+                next_due = self._next_update_check_monotonic
+                last_checked = self._last_update_check_monotonic
+            enabled = bool(cfg.get("check_on_start", True))
+            if not enabled:
+                self._set_next_update_check(None)
+                self._update_wake.wait(timeout=60.0)
+                self._update_wake.clear()
+                continue
+
+            now_mono = time.monotonic()
+            interval_sec = self._update_interval_seconds()
+            if next_due <= 0.0:
+                if last_checked <= 0.0:
+                    due = now_mono
+                else:
+                    remaining = max(0.0, (last_checked + interval_sec) - now_mono)
+                    self._set_next_update_check(remaining)
+                    due = now_mono + remaining
+            else:
+                due = next_due
+
+            wait_sec = due - now_mono
+            if wait_sec > 0:
+                if self._update_wake.wait(timeout=min(wait_sec, 60.0)):
+                    self._update_wake.clear()
+                continue
+
+            try:
+                self.check_update(silent=True, auto=True, allow_cached=False)
+                self._set_next_update_check(self._update_interval_seconds())
+            except Exception as exc:
+                self.log(f"后台自动检查更新失败: {exc}", "update")
+                retry_sec = min(self._update_interval_seconds(), UPDATE_RETRY_ON_ERROR_SECONDS)
+                self._set_next_update_check(retry_sec)
 
     def stop(self) -> None:
+        self._update_stop.set()
+        self._update_wake.set()
+        if self._update_thread and self._update_thread.is_alive():
+            self._update_thread.join(timeout=2)
         self.scheduler.stop()
         self.exchange_scheduler.stop()
 
@@ -290,12 +361,14 @@ class WebApp:
             logs = list(self.logs[-300:])
             login_state = dict(self.login_state)
             shop_exchange = copy.deepcopy(self.config.get("shop_exchange", {}))
+            update_snapshot = copy.deepcopy(self.update_state)
         return {
             "scheduler": self.scheduler.status(),
             "exchange_scheduler": self.exchange_scheduler.status(),
             "shop_exchange": shop_exchange,
             "login": login_state,
             "logs": logs,
+            "update": update_snapshot,
         }
 
     def get_config(self) -> dict[str, Any]:
@@ -327,6 +400,16 @@ class WebApp:
             configure_logger(self.log_file)
             self.scheduler.reload(self.config)
             self.exchange_scheduler.reload(self.config)
+            old_update = old_config.get("update") or {}
+            new_update = self.config.get("update") or {}
+            if (
+                old_update.get("check_on_start") != new_update.get("check_on_start")
+                or old_update.get("check_interval_hours") != new_update.get("check_interval_hours")
+            ):
+                self._next_update_check_monotonic = 0.0
+                if not new_update.get("check_on_start", True):
+                    self.update_state["next_check_at"] = ""
+                self._update_wake.set()
             # AppID/AppSecret 可能刚被改过，正在跑的绑定用的还是旧凭证，结果不可信
             if self.qq_bind_state.get("running"):
                 self._qq_bind_cancel.set()
@@ -1169,6 +1252,63 @@ class WebApp:
     # -----------------------------------------------------------------------
     # 检查更新与自动更新
     # -----------------------------------------------------------------------
+    def _load_notified_commit(self) -> str:
+        path = update_notify_state_path(self.config_path, self.config)
+        if not path.is_file():
+            return ""
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return str(data.get("commit") or "").strip().lower()
+        except Exception:
+            pass
+        return ""
+
+    def _save_notified_commit(self, commit: str) -> None:
+        if not commit:
+            return
+        with self.lock:
+            path = update_notify_state_path(self.config_path, self.config)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "commit": commit,
+                "notified_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _maybe_notify_update(self, info: dict[str, Any]) -> str:
+        """首次自动发现新提交时，按配置通过已启用的推送通道发送提醒（同一提交仅推一次）。"""
+        if not info.get("has_update"):
+            return ""
+        remote = info.get("remote") if isinstance(info.get("remote"), dict) else {}
+        remote_commit = str(remote.get("commit") or "").strip().lower()
+        if not remote_commit:
+            return ""
+        with self.lock:
+            cfg = copy.deepcopy(self.config)
+            already_notified = self._update_last_notified_commit
+        update_cfg = cfg.get("update") or {}
+        if not update_cfg.get("notify_on_update", True):
+            return ""
+        if remote_commit == already_notified:
+            return ""
+        push_cfg = cfg.get("push") or {}
+        if not push_cfg.get("enable") or not push_channels(push_cfg):
+            return ""
+
+        result = send_update_push(cfg, info)
+        if result:
+            self.log(result, "update")
+            if "成功" in result:
+                with self.lock:
+                    self._update_last_notified_commit = remote_commit
+                    self.update_state["notified_commit"] = remote_commit
+                self._save_notified_commit(remote_commit)
+        return result
+
     def _update_mirrors(self, payload: dict[str, Any] | None = None) -> tuple[str, str]:
         with self.lock:
             cfg = copy.deepcopy(self.config.get("update") or {})
@@ -1180,9 +1320,13 @@ class WebApp:
         with self.lock:
             state = copy.deepcopy(self.update_state)
             cfg = copy.deepcopy(self.config.get("update") or {})
+            push_ready = bool((self.config.get("push") or {}).get("enable")) and bool(
+                push_channels(self.config.get("push") or {})
+            )
         local = updaterlib.get_local_version()
         state["local"] = local
         state["config"] = cfg
+        state["push_ready"] = push_ready
         state["manual_command"] = (
             updaterlib.build_docker_manual_command(
                 local.get("image") or updaterlib.GHCR_DEFAULT_IMAGE,
@@ -1193,25 +1337,69 @@ class WebApp:
         )
         return state
 
-    def check_update(self, payload: dict[str, Any] | None = None, *, silent: bool = False) -> dict[str, Any]:
+    def check_update(
+        self,
+        payload: dict[str, Any] | None = None,
+        *,
+        silent: bool = False,
+        auto: bool = False,
+        allow_cached: bool = False,
+    ) -> dict[str, Any]:
         gh_mirror, ghcr_mirror = self._update_mirrors(payload)
-        if not silent:
-            self.log("正在检查 GitHub 最新提交…", "update")
-        info = updaterlib.check_for_updates(github_mirror=gh_mirror, ghcr_mirror=ghcr_mirror)
-        with self.lock:
-            self.update_state["check"] = info
-            if not self.update_state.get("running") and self.update_state.get("status") not in ("restarting",):
-                self.update_state["status"] = "checked"
-                self.update_state["message"] = (
-                    f"发现新版本 {info['remote']['short_commit']}" if info["has_update"] else "当前已是最新版本"
+        with self._update_check_lock:
+            if allow_cached:
+                with self.lock:
+                    cached = copy.deepcopy(self.update_state.get("check"))
+                    age = time.monotonic() - self._last_update_check_monotonic
+                if cached and self._last_update_check_monotonic > 0 and age < UPDATE_PAGE_CHECK_COOLDOWN_SECONDS:
+                    if auto and cached.get("has_update"):
+                        self._maybe_notify_update(cached)
+                    return cached
+
+            if not silent:
+                self.log("正在检查 GitHub 最新提交…", "update")
+            with self.lock:
+                self.update_state["checking"] = True
+            try:
+                info = updaterlib.check_for_updates(github_mirror=gh_mirror, ghcr_mirror=ghcr_mirror)
+            except Exception as exc:
+                with self.lock:
+                    self.update_state["checking"] = False
+                    self.update_state["last_error"] = str(exc)
+                raise
+
+            now_mono = time.monotonic()
+            with self.lock:
+                self._last_update_check_monotonic = now_mono
+                self.update_state["checking"] = False
+                self.update_state["last_error"] = ""
+                self.update_state["check"] = info
+                if not self.update_state.get("running") and self.update_state.get("status") not in ("restarting",):
+                    self.update_state["status"] = "checked"
+                    self.update_state["message"] = (
+                        f"发现新版本 {info['remote']['short_commit']}" if info["has_update"] else "当前已是最新版本"
+                    )
+                should_log_discovery = False
+                remote = info["remote"]
+                remote_commit = str(remote.get("commit") or "").strip().lower()
+                if silent and info["has_update"] and remote_commit and remote_commit != self._update_last_logged_commit:
+                    self._update_last_logged_commit = remote_commit
+                    should_log_discovery = True
+
+            if not silent:
+                if info["has_update"]:
+                    self.log(f"检查更新完成：发现新提交 {remote['short_commit']}（来源：{remote['source']}）", "update")
+                else:
+                    self.log(f"检查更新完成：当前已是最新版本（{remote['short_commit']}，来源：{remote['source']}）", "update")
+            elif should_log_discovery:
+                self.log(
+                    f"检测到新版本 {remote.get('short_commit', '')}（{remote.get('commit_message', '')}），可在「版本更新」卡片一键更新",
+                    "update",
                 )
-        if not silent:
-            remote = info["remote"]
-            if info["has_update"]:
-                self.log(f"检查更新完成：发现新提交 {remote['short_commit']}（来源：{remote['source']}）", "update")
-            else:
-                self.log(f"检查更新完成：当前已是最新版本（{remote['short_commit']}，来源：{remote['source']}）", "update")
-        return info
+
+            if auto and info.get("has_update"):
+                self._maybe_notify_update(info)
+            return info
 
     def start_update(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         gh_mirror, ghcr_mirror = self._update_mirrors(payload)
@@ -1626,7 +1814,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True})
                 return
             if path == "/api/update/check":
-                info = self.app.check_update(payload)
+                is_auto = bool(payload.get("auto")) if isinstance(payload, dict) else False
+                info = self.app.check_update(
+                    payload,
+                    silent=is_auto,
+                    auto=is_auto,
+                    allow_cached=is_auto,
+                )
                 self.send_json({"ok": True, **self.app.update_status(), "check": info})
                 return
             if path == "/api/update/apply":

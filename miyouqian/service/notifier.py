@@ -103,6 +103,36 @@ def send_exchange_push(
         return f"推送失败: {exc}"
 
 
+def send_update_push(config: dict[str, Any], update_info: dict[str, Any]) -> str:
+    """发送新版本更新提醒推送。
+
+    版本更新提醒有自己独立的开关（update.notify_on_update），
+    不受签到推送的 error_only（仅失败时推送）限制。
+    """
+    push = config.get("push") or {}
+    if not push.get("enable"):
+        return ""
+    channels = push_channels(push)
+    if not channels:
+        return ""
+    remote = update_info.get("remote") if isinstance(update_info.get("remote"), dict) else {}
+    short_commit = str(remote.get("short_commit") or "").strip()
+    title = f"米游签发现新版本 ({short_commit})" if short_commit else "米游签发现新版本"
+    results: list[str] = []
+    try:
+        with httpx.Client(timeout=20, follow_redirects=True) as client:
+            for channel in channels:
+                provider = str(channel.get("provider") or "").strip().lower()
+                try:
+                    _send_update(client, provider, channel, title, update_info)
+                    results.append(f"{provider}: 成功")
+                except Exception as exc:
+                    results.append(f"{provider}: 失败 ({exc})")
+        return "更新提醒推送结果: " + "；".join(results)
+    except Exception as exc:
+        return f"更新提醒推送失败: {exc}"
+
+
 def push_channels(push: dict[str, Any]) -> list[dict[str, Any]]:
     raw_channels = push.get("channels")
     if isinstance(raw_channels, list):
@@ -291,6 +321,165 @@ def _send_exchange(
 
     if provider == "meow":
         send_meow(client, push, title, build_exchange_text(title, goods_name, result, plan, success))
+        return
+
+    raise ValueError(f"不支持的推送通道: {provider}")
+
+
+def _send_update(
+    client: httpx.Client,
+    provider: str,
+    push: dict[str, Any],
+    title: str,
+    update_info: dict[str, Any],
+) -> None:
+    """向单个通道发送版本更新提醒。"""
+    token = str(push.get("token") or "").strip()
+    webhook = str(push.get("webhook") or "").strip()
+    topic = str(push.get("topic") or "").strip()
+    chat_id = str(push.get("chat_id") or "").strip()
+    secret = str(push.get("secret") or "").strip()
+    api_url = str(push.get("api_url") or "").strip()
+    push_url = str(push.get("push_url") or "").strip()
+    access_token = str(push.get("access_token") or "").strip()
+    send_id = str(push.get("send_id") or "").strip()
+    msg_type = str(push.get("msg_type") or "").strip()
+    protocol = str(push.get("protocol") or "").strip().lower()
+
+    smtp_host = str(push.get("smtp_host") or "").strip()
+    smtp_port = int(push.get("smtp_port") or 465)
+    smtp_user = str(push.get("smtp_user") or "").strip()
+    smtp_password = str(push.get("smtp_password") or "").strip()
+    mail_from = str(push.get("mail_from") or smtp_user).strip()
+    mail_to = str(push.get("mail_to") or "").strip()
+    smtp_ssl = bool(push.get("smtp_ssl", True))
+
+    if provider == "pushplus":
+        require(token, "token")
+        url = "https://www.pushplus.plus/send"
+        payload = pushplus_payload(token, title, build_update_html(title, update_info), "html", topic)
+        try:
+            request_pushplus(client, url, payload)
+        except Exception:
+            request_pushplus(
+                client,
+                url,
+                pushplus_payload(token, title, build_update_markdown(title, update_info), "markdown", topic),
+            )
+        return
+
+    if provider == "serverchan":
+        serverchan_send(client, push, title, build_update_markdown(title, update_info))
+        return
+
+    if provider == "telegram":
+        require(token, "token")
+        require(chat_id, "chat_id")
+        request_url = api_url or "https://api.telegram.org"
+        url = f"{request_url}/bot{token}/sendMessage"
+        request_json(
+            client,
+            "POST",
+            url,
+            json={
+                "chat_id": chat_id,
+                "text": build_update_telegram(title, update_info),
+                "parse_mode": "HTML",
+            },
+        )
+        return
+
+    if provider == "qq":
+        require(push_url, "push_url")
+        require(access_token, "access_token")
+        require(send_id, "send_id")
+        require(msg_type, "msg_type")
+        if msg_type == "group":
+            message_type = "group"
+            user_id = None
+            group_id = send_id
+        elif msg_type == "private":
+            message_type = "private"
+            user_id = send_id
+            group_id = None
+        else:
+            raise ValueError("msg_type must be 'group' or 'private'")
+        bot = OneBotHTTP(base_url=push_url, access_token=access_token, protocol=protocol)
+        try:
+            bot.send_msg(
+                user_id=user_id,
+                group_id=group_id,
+                message=build_update_text(title, update_info),
+                message_type=message_type,
+            )
+        except Exception as ex:
+            raise ValueError(f"QQ推送通道暂不可用，{ex}")
+        return
+
+    if provider == "qqbot":
+        send_qq_bot_message(push, build_update_text(title, update_info))
+        return
+
+    if provider == "dingrobot":
+        require(webhook, "webhook")
+        url = signed_ding_url(webhook, secret) if secret else webhook
+        request_json(
+            client,
+            "POST",
+            url,
+            json={
+                "msgtype": "markdown",
+                "markdown": {"title": title, "text": build_update_markdown(title, update_info)},
+            },
+        )
+        return
+
+    if provider == "feishubot":
+        require(webhook, "webhook")
+        payload: dict[str, Any] = {
+            "msg_type": "text",
+            "content": {"text": build_update_text(title, update_info)},
+        }
+        if secret:
+            now = int(time.time())
+            payload["timestamp"] = str(now)
+            payload["sign"] = base64.b64encode(
+                hmac.new(
+                    f"{now}\n{secret}".encode("utf-8"),
+                    digestmod=hashlib.sha256,
+                ).digest()
+            ).decode("utf-8")
+        request_json(client, "POST", webhook, json=payload)
+        return
+
+    if provider == "wecombot":
+        require(webhook, "webhook")
+        plain_text = push.get("plain_text", False)
+        content = (build_update_text if plain_text else build_update_markdown)(title, update_info)
+        send_wecom(client, webhook, "text" if plain_text else "markdown", content)
+        return
+
+    if provider == "email":
+        send_mail(
+            smtp_host=smtp_host,
+            smtp_port=smtp_port,
+            smtp_user=smtp_user,
+            smtp_password=smtp_password,
+            mail_from=mail_from,
+            mail_to=mail_to,
+            title=title,
+            message=build_update_text(title, update_info),
+            html_message=build_update_html(title, update_info),
+            smtp_ssl=smtp_ssl,
+        )
+        return
+
+    if provider == "gotify":
+        send_gotify(client, push, title, build_update_markdown(title, update_info))
+        return
+
+    if provider == "meow":
+        send_meow(client, push, title, build_update_text(title, update_info))
         return
 
     raise ValueError(f"不支持的推送通道: {provider}")
@@ -1331,6 +1520,132 @@ def build_exchange_text(title: str, goods_name: str, result: dict[str, Any], pla
     """构建商品兑换文本推送"""
     context = build_exchange_template_context(title, goods_name, result, plan, success)
     return render_template("exchange_text.txt", context)
+
+
+def build_update_template_context(title: str, update_info: dict[str, Any]) -> dict[str, str]:
+    """为版本更新提醒构建推送模板上下文。"""
+    local = update_info.get("local") if isinstance(update_info.get("local"), dict) else {}
+    remote = update_info.get("remote") if isinstance(update_info.get("remote"), dict) else {}
+    commits = update_info.get("new_commits") if isinstance(update_info.get("new_commits"), list) else []
+
+    mode = str(local.get("mode") or "source")
+    mode_label = {
+        "docker": "Docker 容器",
+        "git": "Git 源码部署",
+        "source": "源码包部署",
+    }.get(mode, mode)
+    local_commit = str(local.get("short_commit") or "").strip() or "未知"
+    remote_commit = str(remote.get("short_commit") or "").strip() or "-"
+    commit_message = str(remote.get("commit_message") or "").strip() or "有新的代码提交"
+    source = str(remote.get("source") or "").strip() or "GitHub"
+    commit_url = str(remote.get("url") or "").strip()
+    checked_at = str(update_info.get("checked_at") or "").strip() or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    if mode == "docker" and not local.get("docker_socket_available"):
+        update_hint = "当前容器未挂载 docker.sock，请在宿主机执行 docker compose pull && docker compose up -d"
+    else:
+        update_hint = "可打开米游签 Web 控制台「版本更新」卡片一键更新"
+
+    shown_commits = [item for item in commits[:5] if isinstance(item, dict)]
+    if shown_commits:
+        rows_html = "".join(
+            (
+                '<li style="padding:5px 0;border-bottom:1px solid #edf3f8;font-size:13px;line-height:1.5;">'
+                f'<code style="padding:1px 5px;border-radius:4px;background:#f1f7fc;color:#0d6ed6;font-family:Consolas,monospace;margin-right:6px;">'
+                f"{html.escape(str(item.get('short_sha') or ''))}</code>"
+                f"<span>{html.escape(str(item.get('message') or ''))}</span>"
+                "</li>"
+            )
+            for item in shown_commits
+        )
+        commits_html = (
+            '<div style="border:1px solid #d8e4ef;border-radius:10px;padding:12px 16px;background:#ffffff;margin-bottom:14px;">'
+            f'<div style="font-size:13px;font-weight:800;color:#102033;margin-bottom:6px;">最近新增提交（共 {len(commits)} 条）</div>'
+            f'<ul style="list-style:none;margin:0;padding:0;">{rows_html}</ul>'
+            "</div>"
+        )
+        commits_markdown = (
+            f"**最近新增提交（共 {len(commits)} 条）：**\n"
+            + "\n".join(
+                f"- `{item.get('short_sha') or ''}` {item.get('message') or ''}"
+                for item in shown_commits
+            )
+            + "\n\n"
+        )
+        commits_telegram = (
+            f"\n<b>最近新增提交（共 {len(commits)} 条）：</b>\n"
+            + "\n".join(
+                f"• <code>{html.escape(str(item.get('short_sha') or ''))}</code> {html.escape(str(item.get('message') or ''))}"
+                for item in shown_commits
+            )
+            + "\n"
+        )
+        commits_text = (
+            f"\n最近新增提交（共 {len(commits)} 条）：\n"
+            + "\n".join(
+                f"- {item.get('short_sha') or ''} {item.get('message') or ''}"
+                for item in shown_commits
+            )
+            + "\n"
+        )
+    else:
+        commits_html = ""
+        commits_markdown = ""
+        commits_telegram = ""
+        commits_text = ""
+
+    commit_link_html = (
+        f'<div style="margin-top:6px;"><a href="{html.escape(commit_url)}" style="color:#0d6ed6;text-decoration:none;font-weight:700;">查看提交详情 →</a></div>'
+        if commit_url
+        else ""
+    )
+    commit_link_markdown = f"\n\n[查看提交详情]({commit_url})" if commit_url else ""
+    commit_link_telegram = (
+        f'\n🔗 <a href="{html.escape(commit_url)}">查看提交详情</a>' if commit_url else ""
+    )
+    commit_link_text = f"\n提交链接：{commit_url}" if commit_url else ""
+
+    return {
+        "title": html.escape(title),
+        "title_text": title,
+        "time": checked_at,
+        "mode_label": html.escape(mode_label),
+        "mode_label_text": mode_label,
+        "local_commit": html.escape(local_commit),
+        "local_commit_text": local_commit,
+        "remote_commit": html.escape(remote_commit),
+        "remote_commit_text": remote_commit,
+        "commit_message": html.escape(commit_message),
+        "commit_message_text": commit_message,
+        "source": html.escape(source),
+        "source_text": source,
+        "update_hint": html.escape(update_hint),
+        "update_hint_text": update_hint,
+        "commits_html": commits_html,
+        "commits_markdown": commits_markdown,
+        "commits_telegram": commits_telegram,
+        "commits_text": commits_text,
+        "commit_link_html": commit_link_html,
+        "commit_link_markdown": commit_link_markdown,
+        "commit_link_telegram": commit_link_telegram,
+        "commit_link_text": commit_link_text,
+    }
+
+
+def build_update_html(title: str, update_info: dict[str, Any]) -> str:
+    return render_template("update.html", build_update_template_context(title, update_info))
+
+
+def build_update_markdown(title: str, update_info: dict[str, Any]) -> str:
+    return render_template("update_markdown.md", build_update_template_context(title, update_info))
+
+
+def build_update_telegram(title: str, update_info: dict[str, Any]) -> str:
+    return render_template("update_telegram.html", build_update_template_context(title, update_info))
+
+
+def build_update_text(title: str, update_info: dict[str, Any]) -> str:
+    return render_template("update_text.txt", build_update_template_context(title, update_info))
 
 
 def build_feishu_post(title: str, message: str, success: bool) -> dict[str, Any]:

@@ -143,10 +143,12 @@ let deviceBusy = "";             // 正在进行的操作（fp / import / reset�
 let deviceImportDraft = "";      // 导入框里还没提交的文字，面板重绘时保留
 let updateState = null;          // GET /api/update/status 的结果
 let updateError = "";            // 读取或检查更新失败的原因
-let updateBusy = "";             // 正在进行的操作（check / apply），空表示空闲
+let updateBusy = "";             // 正在进行的操作（check / auto-check / apply），空表示空闲
 let updatePollTimer = null;
 let updateRestartTimer = null;
-let updateStartupSynced = false;
+let updatePageChecked = false;
+const UPDATE_BANNER_DISMISS_KEY = "myq_dismissed_update_commit_v1";
+const UPDATE_INTERVAL_OPTIONS = [1, 3, 6, 12, 24];
 
 
 const $ = (id) => document.getElementById(id);
@@ -186,7 +188,7 @@ async function loadConfig() {
   renderConfig();
   loadAllPlanAddresses();
   loadDevice();
-  loadUpdateStatus();
+  loadUpdateStatus({ triggerAutoCheck: true });
 }
 
 function renderConfig() {
@@ -407,6 +409,9 @@ function renderPushChannels() {
   });
   lockQqBotFieldsWhileBinding();
   loadQqBindState();
+  if (updateState) {
+    renderUpdatePanel();
+  }
 }
 
 // 绑定期间会往配置里回写 OpenID 并重新拉配置，这期间不允许改字段，避免改动被覆盖
@@ -1912,12 +1917,18 @@ function collectConfig() {
     max_retries: Number($("captchaMaxRetries").value || 3),
   };
   const updateCheckEl = $("updateCheckOnStart");
+  const updateIntervalEl = $("updateCheckInterval");
+  const updateNotifyEl = $("updateNotifyOnUpdate");
   const updateGhEl = $("updateGithubMirror");
   const updateGhcrEl = $("updateGhcrMirror");
-  if (updateCheckEl || updateGhEl || updateGhcrEl) {
+  if (updateCheckEl || updateIntervalEl || updateNotifyEl || updateGhEl || updateGhcrEl) {
+    const rawInterval = updateIntervalEl ? Number(updateIntervalEl.value) : Number(config.update?.check_interval_hours ?? 6);
+    const intervalHours = Number.isFinite(rawInterval) && rawInterval >= 1 ? Math.min(168, Math.round(rawInterval)) : 6;
     config.update = {
       ...(config.update || {}),
       check_on_start: updateCheckEl ? Boolean(updateCheckEl.checked) : Boolean(config.update?.check_on_start ?? true),
+      check_interval_hours: intervalHours,
+      notify_on_update: updateNotifyEl ? Boolean(updateNotifyEl.checked) : Boolean(config.update?.notify_on_update ?? true),
       github_mirror: updateGhEl ? String(updateGhEl.value || "").trim() : String(config.update?.github_mirror || "").trim(),
       ghcr_mirror: updateGhcrEl ? String(updateGhcrEl.value || "").trim() : String(config.update?.ghcr_mirror || "").trim(),
     };
@@ -2138,6 +2149,9 @@ async function refreshStatus() {
 
   receiveShopStatus(exchangeScheduler, shopExchange);
   updateLogs(logs);
+  if (status.update) {
+    syncUpdateFromStatus(status.update);
+  }
 
   if (login.running) {
     clearLoginCountdown();
@@ -3574,12 +3588,79 @@ function formatIsoTime(isoText) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+function readDismissedUpdateCommit() {
+  try {
+    return typeof localStorage !== "undefined" ? String(localStorage.getItem(UPDATE_BANNER_DISMISS_KEY) || "").trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+function writeDismissedUpdateCommit(commit) {
+  try {
+    if (typeof localStorage !== "undefined") {
+      if (commit) localStorage.setItem(UPDATE_BANNER_DISMISS_KEY, String(commit));
+      else localStorage.removeItem(UPDATE_BANNER_DISMISS_KEY);
+    }
+  } catch {
+    // 忽略无痕模式或存储受限
+  }
+}
+
+function isPushEnabledInConfig() {
+  const channels = config?.push?.channels;
+  if (Array.isArray(channels)) {
+    return channels.some((ch) => Boolean(ch?.enable));
+  }
+  if (typeof config?.push?.enable === "boolean") {
+    return config.push.enable;
+  }
+  return Boolean(updateState?.push_ready);
+}
+
+function updateReminderBanner() {
+  const banner = $("updateBanner");
+  if (!banner) return;
+  const check = updateState?.check;
+  const remote = check?.remote;
+  const hasUpdate = Boolean(check?.has_update && remote);
+  const remoteCommit = String(remote?.commit || "").trim();
+  const dismissedCommit = readDismissedUpdateCommit();
+  const shouldShow = hasUpdate && (!remoteCommit || dismissedCommit !== remoteCommit);
+  banner.classList.toggle("is-hidden", !shouldShow);
+  if (!shouldShow) return;
+
+  const titleEl = $("updateBannerTitle");
+  const tagEl = $("updateBannerTag");
+  const descEl = $("updateBannerDesc");
+  const shortSha = remote.short_commit || "";
+  if (titleEl) {
+    titleEl.textContent = shortSha ? `发现新版本 ${shortSha}` : "发现新版本";
+  }
+  if (tagEl) {
+    const notified = Boolean(remoteCommit && updateState?.notified_commit === remoteCommit);
+    tagEl.classList.toggle("is-hidden", !notified);
+  }
+  if (descEl) {
+    const count = Array.isArray(check.new_commits) ? check.new_commits.length : 0;
+    const parts = [
+      remote.commit_message || "仓库已有新的提交更新",
+      count > 1 ? `共 ${count} 条新提交` : "",
+      remote.source ? `来源：${remote.source}` : "",
+    ].filter(Boolean);
+    descEl.textContent = parts.join(" · ");
+  }
+}
+
 function updateTopbarBadge() {
   const badgeBtn = $("updateBadgeBtn");
   const badgeText = $("updateBadgeText");
   const summaryNote = $("updateSummaryNote");
   const check = updateState?.check;
   const hasUpdate = Boolean(check?.has_update);
+  const cfgUpdate = config?.update || updateState?.config || {};
+  const checkOnStart = Boolean(cfgUpdate.check_on_start ?? true);
+  const intervalHours = Number(cfgUpdate.check_interval_hours ?? 6) || 6;
   if (badgeBtn) {
     badgeBtn.classList.toggle("is-hidden", !hasUpdate);
   }
@@ -3592,17 +3673,87 @@ function updateTopbarBadge() {
       summaryNote.textContent = "正在重启服务以应用新版本…";
     } else if (updateState?.running) {
       summaryNote.textContent = updateState.message || "正在更新…";
+    } else if (updateBusy === "check" || updateBusy === "auto-check" || updateState?.checking) {
+      summaryNote.textContent = "正在检查 GitHub 最新提交…";
     } else if (hasUpdate && check?.remote?.short_commit) {
-      summaryNote.textContent = `发现新提交 ${check.remote.short_commit}`;
+      summaryNote.textContent = `发现新提交 ${check.remote.short_commit} · 点击查看并更新`;
     } else if (check?.remote?.short_commit) {
-      summaryNote.textContent = `已是最新 (${check.remote.short_commit})`;
+      summaryNote.textContent = checkOnStart
+        ? `已是最新 (${check.remote.short_commit}) · 每 ${intervalHours} 小时自动检测`
+        : `已是最新 (${check.remote.short_commit})`;
     } else {
-      summaryNote.textContent = "检测 GitHub 最新提交与一键更新";
+      summaryNote.textContent = checkOnStart
+        ? `每 ${intervalHours} 小时后台自动检测更新`
+        : "检测 GitHub 最新提交与一键更新";
     }
+  }
+  updateReminderBanner();
+}
+
+function syncUpdateFromStatus(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return;
+  if (!updateState) return;
+  const prevCheck = updateState.check;
+  const nextCheck = snapshot.check;
+  const changed =
+    Boolean(updateState.running) !== Boolean(snapshot.running) ||
+    Boolean(updateState.checking) !== Boolean(snapshot.checking) ||
+    String(updateState.status || "") !== String(snapshot.status || "") ||
+    String(updateState.next_check_at || "") !== String(snapshot.next_check_at || "") ||
+    String(updateState.notified_commit || "") !== String(snapshot.notified_commit || "") ||
+    String(prevCheck?.checked_at || "") !== String(nextCheck?.checked_at || "") ||
+    String(prevCheck?.remote?.commit || "") !== String(nextCheck?.remote?.commit || "") ||
+    Boolean(prevCheck?.has_update) !== Boolean(nextCheck?.has_update);
+  if (!changed) return;
+  updateState = {
+    ...updateState,
+    running: Boolean(snapshot.running),
+    checking: Boolean(snapshot.checking),
+    status: snapshot.status ?? updateState.status,
+    message: snapshot.message ?? updateState.message,
+    check: snapshot.check ?? updateState.check,
+    result: snapshot.result ?? updateState.result,
+    last_error: snapshot.last_error ?? "",
+    next_check_at: snapshot.next_check_at ?? "",
+    notified_commit: snapshot.notified_commit ?? updateState.notified_commit ?? "",
+  };
+  renderUpdatePanel();
+  updateTopbarBadge();
+  if (updateState.running) {
+    startUpdatePolling();
+  } else if (updateState.status === "restarting") {
+    waitForServerRestart();
   }
 }
 
-async function loadUpdateStatus() {
+async function triggerAutoUpdateCheck() {
+  if (updateBusy || updateState?.running || updateState?.status === "restarting") return;
+  updateBusy = "auto-check";
+  renderUpdatePanel();
+  updateTopbarBadge();
+  try {
+    const mirrors = currentUpdateMirrorDraft();
+    const data = await api("/api/update/check", {
+      method: "POST",
+      body: JSON.stringify({ ...mirrors, auto: true }),
+    });
+    updateState = data;
+    updateError = "";
+  } catch (error) {
+    // 页面进入时的静默自动检查失败不弹 toast 打扰用户，仅在面板中保留提示
+    if (!updateState?.check) {
+      updateError = `自动检查更新失败：${error.message}`;
+    }
+  } finally {
+    if (updateBusy === "auto-check") {
+      updateBusy = "";
+    }
+    renderUpdatePanel();
+    updateTopbarBadge();
+  }
+}
+
+async function loadUpdateStatus({ triggerAutoCheck = false } = {}) {
   try {
     updateState = await api("/api/update/status");
     updateError = "";
@@ -3615,14 +3766,14 @@ async function loadUpdateStatus() {
     startUpdatePolling();
   } else if (updateState?.status === "restarting") {
     waitForServerRestart();
-  } else if (!updateStartupSynced && updateState && !updateState.check && (config?.update?.check_on_start ?? true)) {
-    // 启动后台自动检测约 2 秒后完成，稍后静默同步一次展示结果
-    updateStartupSynced = true;
-    setTimeout(() => {
-      if (!updateState?.check && !updateBusy) {
-        loadUpdateStatus().catch(() => {});
-      }
-    }, 3500);
+  } else if (
+    triggerAutoCheck &&
+    !updatePageChecked &&
+    updateState &&
+    (config?.update?.check_on_start ?? updateState?.config?.check_on_start ?? true)
+  ) {
+    updatePageChecked = true;
+    triggerAutoUpdateCheck();
   }
 }
 
@@ -3648,7 +3799,8 @@ function renderUpdatePanel() {
   const remote = check?.remote || null;
   const mode = local.mode || "source";
   const modeLabel = UPDATE_MODE_LABELS[mode] || mode;
-  const isBusy = Boolean(updateBusy || state.running || state.status === "restarting");
+  const isChecking = Boolean(updateBusy === "check" || updateBusy === "auto-check" || state.checking);
+  const isBusy = Boolean(updateBusy || state.running || state.checking || state.status === "restarting");
   const disabled = isBusy ? "disabled" : "";
   const canApply = Boolean(local.can_auto_update) && !local.dirty;
 
@@ -3668,21 +3820,33 @@ function renderUpdatePanel() {
     .filter(Boolean)
     .join(" · ");
 
-  let remoteHtml = '<span class="update-muted">尚未检查，点击下方「检查更新」获取最新提交</span>';
+  let remoteHtml = isChecking
+    ? '<span class="update-muted">正在自动检查 GitHub 最新提交…</span>'
+    : '<span class="update-muted">尚未检查，点击下方「检查更新」获取最新提交</span>';
   if (remote) {
     const statusTag = check.has_update
       ? '<em class="device-tag warn">有新版本</em>'
       : '<em class="device-tag ok">已是最新</em>';
     const sourceTag = remote.source ? `<em class="device-tag">${escapeHtml(remote.source)}</em>` : "";
+    const notifiedTag =
+      check.has_update && remote.commit && state.notified_commit === remote.commit
+        ? '<em class="device-tag ok">已推送提醒</em>'
+        : "";
     const remoteTime = formatIsoTime(remote.commit_time);
+    const metaParts = [
+      remoteTime,
+      check.checked_at ? `检测于 ${check.checked_at}` : "",
+      state.next_check_at ? `下次后台检测 ${state.next_check_at}` : "",
+    ].filter(Boolean);
     remoteHtml = `
       <div>
         <a class="update-link" href="${escapeAttr(remote.url || "#")}" target="_blank" rel="noopener noreferrer"><code>${escapeHtml(remote.short_commit || "-")}</code></a>
         ${statusTag}
         ${sourceTag}
+        ${notifiedTag}
       </div>
       ${remote.commit_message ? `<div class="update-commit-msg">${escapeHtml(remote.commit_message)}</div>` : ""}
-      ${remoteTime ? `<div class="update-muted">${escapeHtml(remoteTime)}${check.checked_at ? ` · 检测于 ${escapeHtml(check.checked_at)}` : ""}</div>` : ""}
+      ${metaParts.length ? `<div class="update-muted">${escapeHtml(metaParts.join(" · "))}</div>` : ""}
     `;
   }
 
@@ -3736,8 +3900,14 @@ function renderUpdatePanel() {
 
   const cfgUpdate = config?.update || state.config || {};
   const checkOnStart = Boolean(cfgUpdate.check_on_start ?? true);
+  const checkIntervalHours = Number(cfgUpdate.check_interval_hours ?? 6) || 6;
+  const notifyOnUpdate = Boolean(cfgUpdate.notify_on_update ?? true);
+  const pushReady = isPushEnabledInConfig();
   const ghMirror = String(cfgUpdate.github_mirror || "");
   const ghcrMirror = String(cfgUpdate.ghcr_mirror || "");
+  const intervalChoices = UPDATE_INTERVAL_OPTIONS.includes(checkIntervalHours)
+    ? UPDATE_INTERVAL_OPTIONS
+    : [...UPDATE_INTERVAL_OPTIONS, checkIntervalHours].sort((a, b) => a - b);
 
   const applyIdleText =
     mode === "docker"
@@ -3754,7 +3924,13 @@ function renderUpdatePanel() {
       : updateBusy === "apply" || state.running
         ? "更新中…"
         : applyIdleText;
-  const checkLabel = updateBusy === "check" ? "检查中…" : "检查更新";
+  const checkLabel = isChecking ? "检查中…" : "检查更新";
+
+  const notifyHint = !notifyOnUpdate
+    ? "已关闭，发现新版本时仅在 Web 控制台显示提醒，不发送推送"
+    : pushReady
+      ? "将通过已启用的推送通道发送新版本通知，同一提交仅提醒一次"
+      : "当前未启用推送通道，前往上方「消息推送」开启后自动生效";
 
   host.innerHTML = `
     <div class="device-facts">
@@ -3801,10 +3977,33 @@ function renderUpdatePanel() {
       </button>
     </div>
     <div class="update-settings">
-      <label class="check-row">
-        <input id="updateCheckOnStart" type="checkbox" ${checkOnStart ? "checked" : ""} data-autosave />
-        <span>启动 Web 控制台时自动检查更新</span>
-      </label>
+      <div class="update-settings-group">
+        <label class="check-row update-check-row">
+          <input id="updateCheckOnStart" type="checkbox" ${checkOnStart ? "checked" : ""} data-autosave />
+          <span class="update-check-copy">
+            <strong>自动检查更新</strong>
+            <small>服务启动、后台定时以及打开控制台页面时自动检测新版本</small>
+          </span>
+        </label>
+        <div class="update-interval-row">
+          <span>后台定时检查间隔</span>
+          <select id="updateCheckInterval" data-autosave ${checkOnStart ? "" : "disabled"}>
+            ${intervalChoices
+              .map(
+                (hours) =>
+                  `<option value="${hours}" ${hours === checkIntervalHours ? "selected" : ""}>每 ${hours} 小时${hours === 6 ? "（推荐）" : ""}</option>`,
+              )
+              .join("")}
+          </select>
+        </div>
+        <label class="check-row update-check-row">
+          <input id="updateNotifyOnUpdate" type="checkbox" ${notifyOnUpdate ? "checked" : ""} data-autosave />
+          <span class="update-check-copy">
+            <strong>新版本推送提醒</strong>
+            <small class="${notifyOnUpdate && !pushReady ? "is-warn" : ""}">${escapeHtml(notifyHint)}</small>
+          </span>
+        </label>
+      </div>
       <div class="form-grid ${mode === "docker" ? "two" : ""} compact">
         <label>
           <span>GitHub 加速前缀（选填）</span>
@@ -4031,6 +4230,17 @@ function copyUpdateManualCommand() {
   }
 }
 
+function dismissUpdateBanner() {
+  const commit = String(updateState?.check?.remote?.commit || "").trim();
+  if (commit) {
+    writeDismissedUpdateCommit(commit);
+  }
+  const banner = $("updateBanner");
+  if (banner) {
+    banner.classList.add("is-hidden");
+  }
+}
+
 function bindUpdateEvents() {
   const badgeBtn = $("updateBadgeBtn");
   if (badgeBtn) {
@@ -4043,6 +4253,23 @@ function bindUpdateEvents() {
     if (action === "check") checkForUpdate();
     else if (action === "apply") applyUpdate();
     else if (action === "copy-cmd") copyUpdateManualCommand();
+    else if (action === "open") openUpdatePanel();
+    else if (action === "dismiss-banner") dismissUpdateBanner();
+  });
+  document.addEventListener("change", (event) => {
+    const id = event.target?.id;
+    if (id === "updateCheckOnStart" || id === "updateNotifyOnUpdate" || id === "updateCheckInterval") {
+      if (config) {
+        config.update = {
+          ...(config.update || {}),
+          check_on_start: $("updateCheckOnStart") ? Boolean($("updateCheckOnStart").checked) : Boolean(config.update?.check_on_start ?? true),
+          check_interval_hours: $("updateCheckInterval") ? Number($("updateCheckInterval").value || 6) : Number(config.update?.check_interval_hours ?? 6),
+          notify_on_update: $("updateNotifyOnUpdate") ? Boolean($("updateNotifyOnUpdate").checked) : Boolean(config.update?.notify_on_update ?? true),
+        };
+      }
+      renderUpdatePanel();
+      updateTopbarBadge();
+    }
   });
 }
 

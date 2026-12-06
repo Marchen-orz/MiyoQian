@@ -73,6 +73,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "update": {
         "check_on_start": True,
+        "check_interval_hours": 6,
+        "notify_on_update": True,
         "github_mirror": "",
         "ghcr_mirror": "",
     },
@@ -168,6 +170,8 @@ def normalize_config(config: dict[str, Any]) -> None:
         update_cfg = {}
         config["update"] = update_cfg
     update_cfg["check_on_start"] = parse_bool(update_cfg.get("check_on_start", True))
+    update_cfg["check_interval_hours"] = normalize_update_interval_hours(update_cfg.get("check_interval_hours", 6))
+    update_cfg["notify_on_update"] = parse_bool(update_cfg.get("notify_on_update", True))
     update_cfg["github_mirror"] = str(update_cfg.get("github_mirror") or "").strip()
     update_cfg["ghcr_mirror"] = str(update_cfg.get("ghcr_mirror") or "").strip()
     features = config.setdefault("features", {})
@@ -512,6 +516,17 @@ def parse_int(value: Any, default: int = 0) -> int:
         return default
 
 
+def normalize_update_interval_hours(value: Any, default: int = 6) -> int:
+    """后台自动检查更新间隔（小时），限制在 1~168 小时之间。"""
+    try:
+        hours = int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if hours <= 0:
+        return default
+    return max(1, min(168, hours))
+
+
 def validate_unique_account_uids(config: dict[str, Any]) -> None:
     # 国服和国际服是两套账号体系，UID 只在同一服务器内要求唯一
     seen: dict[tuple[str, str], int] = {}
@@ -685,6 +700,12 @@ def credentials_path(config_path: str | pathlib.Path, config: dict[str, Any]) ->
     storage = config.get("storage", {})
     data_dir = resolve_storage_path(config_path, str(storage.get("data_dir") or "data"))
     return data_dir / str(storage.get("credentials_file") or "credentials.yaml")
+
+
+def update_notify_state_path(config_path: str | pathlib.Path, config: dict[str, Any]) -> pathlib.Path:
+    storage = config.get("storage", {})
+    data_dir = resolve_storage_path(config_path, str(storage.get("data_dir") or "data"))
+    return data_dir / "update_notify_state.json"
 
 
 def log_path(config_path: str | pathlib.Path, config: dict[str, Any]) -> pathlib.Path:
