@@ -441,9 +441,10 @@ class BbsTasks:
             self._add(messages, f"{scene}验证码初始化失败: {create_data.get('message')}")
             return ""
         raw = create_data.get("data") or {}
-        gt = str(raw.get("gt") or "")
+        gt = str(raw.get("gt") or raw.get("captcha_id") or "")
         challenge = str(raw.get("challenge") or "")
-        if not gt or not challenge:
+        use_v4 = captcha.is_v4_challenge(raw)
+        if not gt or (not use_v4 and not challenge):
             self._add(messages, f"{scene}验证码初始化结果缺少 gt/challenge")
             return ""
         geetest_success = parse_optional_int(raw.get("success"))
@@ -454,17 +455,31 @@ class BbsTasks:
             challenge,
             geetest_success=geetest_success,
             emit=self.emit,
+            use_v4=use_v4,
+            risk_type=str(raw.get("risk_type") or ""),
         )
         if not solution:
             self._add(messages, f"{scene}验证码识别失败，准备重新获取验证码")
             return ""
-        verify_data = self.client.post_json(
-            c.BBS_VERIFY_VERIFICATION_URL,
-            json={
+        if solution.is_v4:
+            verify_payload = {
+                "geetest_v4_data": {
+                    "captcha_id": solution.captcha_id,
+                    "lot_number": solution.lot_number,
+                    "captcha_output": solution.captcha_output,
+                    "pass_token": solution.pass_token,
+                    "gen_time": solution.gen_time,
+                }
+            }
+        else:
+            verify_payload = {
                 "geetest_challenge": solution.challenge,
                 "geetest_validate": solution.validate,
                 "geetest_seccode": f"{solution.validate}|jordan",
-            },
+            }
+        verify_data = self.client.post_json(
+            c.BBS_VERIFY_VERIFICATION_URL,
+            json=verify_payload,
             headers=self._headers(),
         )
         if verify_data.get("retcode") != 0:

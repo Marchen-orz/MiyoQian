@@ -118,7 +118,7 @@ class GameCheckin:
                     failed.append(f"{label} {reason}")
                     continue
                 sign_data = result.get("data") or {}
-                if sign_data.get("success") == 1:
+                if captcha_required(sign_data):
                     result = self._retry_captcha_sign(messages, game, role, result)
                     if result.get("retcode") == -5003:
                         reward = describe_award(awards, day_index)
@@ -126,7 +126,7 @@ class GameCheckin:
                         success.append(f"{label} 已签到 {reward}")
                         continue
                     sign_data = result.get("data") or {}
-                    if result.get("retcode") != 0 or sign_data.get("success") == 1:
+                    if result.get("retcode") != 0 or captcha_required(sign_data):
                         if not captcha.is_enabled(self.config):
                             self._add(messages, f"{nickname}({uid}) 触发验证码，本次跳过")
                         else:
@@ -139,7 +139,7 @@ class GameCheckin:
                     # 星布谷地触发 v4 验证时也可能返回 retcode=0，以查询到的签到状态为准。
                     confirmed = self._get_info(game, role)
                     if not confirmed.get("is_sign"):
-                        reason = "触发验证码，未确认签到" if sign_data.get("gt_result") else "未确认签到结果"
+                        reason = "触发验证码，未确认签到" if captcha_required(sign_data) else "未确认签到结果"
                         self._add(messages, f"{nickname}({uid}) {reason}")
                         failed.append(f"{label} {reason}")
                         continue
@@ -221,14 +221,30 @@ class GameCheckin:
         solution: captcha.CaptchaSolution | None = None,
     ) -> dict[str, Any]:
         headers = self._headers(game)
+        # 星布谷地国服签到走极验 v4，请求时就要带上 v4 标记
+        if "/hyg/" in str(game.get("sign_url") or ""):
+            headers.setdefault("x-rpc-captcha_version", "v4")
+            headers.setdefault("x-rpc-gt_version", "v4")
         if solution:
-            headers.update(
-                {
-                    "x-rpc-challenge": solution.challenge,
-                    "x-rpc-validate": solution.validate,
-                    "x-rpc-seccode": f"{solution.validate}|jordan",
-                }
-            )
+            if solution.is_v4:
+                headers.update(
+                    {
+                        "x-rpc-captcha_version": "v4",
+                        "x-rpc-gt_version": "v4",
+                        "x-rpc-lot_number": solution.lot_number,
+                        "x-rpc-captcha_output": solution.captcha_output,
+                        "x-rpc-pass_token": solution.pass_token,
+                        "x-rpc-gen_time": solution.gen_time,
+                    }
+                )
+            else:
+                headers.update(
+                    {
+                        "x-rpc-challenge": solution.challenge,
+                        "x-rpc-validate": solution.validate,
+                        "x-rpc-seccode": f"{solution.validate}|jordan",
+                    }
+                )
         return self.client.post_json(
             game["sign_url"],
             json={
@@ -246,15 +262,26 @@ class GameCheckin:
         attempt: int,
         max_retries: int,
     ) -> captcha.CaptchaSolution | None:
-        gt = str(sign_data.get("gt") or "")
-        challenge = str(sign_data.get("challenge") or "")
-        if not gt or not challenge:
+        data = captcha_payload(sign_data)
+        gt = str(data.get("gt") or data.get("captcha_id") or "")
+        challenge = str(data.get("challenge") or "")
+        use_v4 = captcha.is_v4_challenge(data)
+        if not gt or (not use_v4 and not challenge):
             return None
         if not captcha.is_enabled(self.config):
             return None
         provider = captcha.active_provider_label(self.config)
-        self._add(messages, f"游戏社区签到触发验证码，正在调用{provider}识别({attempt}/{max_retries})")
-        solution = captcha.solve_game_captcha(self.client, self.config, gt, challenge, self.emit)
+        version = "v4" if use_v4 else "v3"
+        self._add(messages, f"游戏社区签到触发{version}验证码，正在调用{provider}识别({attempt}/{max_retries})")
+        solution = captcha.solve_game_captcha(
+            self.client,
+            self.config,
+            gt,
+            challenge,
+            self.emit,
+            use_v4=use_v4,
+            risk_type=str(data.get("risk_type") or ""),
+        )
         if not solution:
             self._add(messages, "游戏社区签到验证码识别失败，准备重新获取验证码")
         return solution
@@ -280,12 +307,32 @@ class GameCheckin:
             current = self._sign(game, role, solution)
             if current.get("retcode") == -5003:
                 return current
-            if current.get("retcode") == 0 and (current.get("data") or {}).get("success") != 1:
+            if current.get("retcode") == 0 and not captcha_required(current.get("data") or {}):
                 return current
             if attempt < max_retries:
                 self._add(messages, "游戏社区签到验证码提交失败，准备重新获取验证码")
                 current = self._sign(game, role)
         return current
+
+
+def captcha_payload(sign_data: dict[str, Any]) -> dict[str, Any]:
+    """把可能嵌套在 gt_result 里的验证码参数展开。"""
+    risk = sign_data.get("gt_result")
+    if isinstance(risk, dict):
+        merged = dict(sign_data)
+        merged.update(risk)
+        return merged
+    return sign_data
+
+
+def captcha_required(sign_data: dict[str, Any]) -> bool:
+    """签到响应是否要求验证码：v3 看 success=1，v4 看 use_v4/version 标记。"""
+    data = captcha_payload(sign_data)
+    if not (data.get("gt") or data.get("captcha_id")):
+        return False
+    if captcha.is_v4_challenge(data):
+        return True
+    return data.get("success") == 1
 
 
 def describe_award(awards: list[dict[str, Any]], index: int) -> str:

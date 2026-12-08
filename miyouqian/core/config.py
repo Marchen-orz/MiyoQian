@@ -35,6 +35,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "channels": [
             {"provider": "damagou", "enable": False, "userkey": "", "type": "", "timeout": 60},
             {"provider": "custom", "enable": False, "url": "", "api_key": "", "timeout": 120},
+            {"provider": "test_nine", "enable": False, "url": "", "timeout": 120},
         ],
     },
     "schedule": {"enable": False, "time": "09:00", "jitter_minutes": 45, "run_on_start": False},
@@ -459,11 +460,13 @@ def should_keep_push_channel(channel: dict[str, Any]) -> bool:
 def default_captcha_channel(provider: str) -> dict[str, Any]:
     if provider == "custom":
         return {"provider": "custom", "enable": False, "url": "", "api_key": "", "timeout": 120}
+    if provider == "test_nine":
+        return {"provider": "test_nine", "enable": False, "url": "", "timeout": 120}
     return {"provider": "damagou", "enable": False, "userkey": "", "type": "", "timeout": 60}
 
 
 def normalize_captcha_channels(captcha: dict[str, Any]) -> list[dict[str, Any]]:
-    allowed = ("damagou", "custom")
+    allowed = ("damagou", "custom", "test_nine")
     raw_channels = captcha.get("channels")
     if not isinstance(raw_channels, list):
         raw_channels = []
@@ -492,6 +495,8 @@ def normalize_captcha_channels(captcha: dict[str, Any]) -> list[dict[str, Any]]:
         if provider == "custom":
             channel["url"] = str(raw.get("url") or "").strip()
             channel["api_key"] = str(raw.get("api_key") or "").strip()
+        elif provider == "test_nine":
+            channel["url"] = str(raw.get("url") or "").strip()
         else:
             channel["userkey"] = str(raw.get("userkey") or "")
             channel["type"] = str(raw.get("type") or "")

@@ -73,6 +73,7 @@ if (typeof globalThis !== "undefined") {
 const captchaChannelOptions = [
   ["damagou", "打码狗(成本≈0.01元/次)"],
   ["custom", "自定义接口"],
+  ["test_nine", "Test-Nine（无需 Token）"],
 ];
 const customCaptchaDocUrl = "/custom-captcha-api.md";
 let customCaptchaDocText = "";
@@ -1433,6 +1434,18 @@ async function showCustomCaptchaDoc() {
 }
 
 function captchaChannelFields(provider, channel) {
+  if (provider === "test_nine") {
+    return `
+      <div class="push-channel-fields form-grid compact">
+        <label>
+          <span>接口地址</span>
+          <input data-captcha-field="url" type="text" placeholder="https://example.com/recognize" value="${escapeAttr(channel.url || "")}" autocomplete="off" />
+        </label>
+        <input data-captcha-field="timeout" type="hidden" value="${escapeAttr(channel.timeout || 120)}" />
+        <p class="field-help">无需 Token 或 API Key；v3 携带 gt、challenge，v4 携带 version=4、captcha_id。</p>
+      </div>
+    `;
+  }
   if (provider === "custom") {
     return `
       <div class="push-channel-fields form-grid compact">
@@ -1473,6 +1486,9 @@ function captchaChannelHiddenFields(channel) {
 }
 
 function emptyCaptchaChannel(provider) {
+  if (provider === "test_nine") {
+    return { provider, enable: true, url: "", timeout: 120 };
+  }
   if (provider === "custom") {
     return {
       provider,
@@ -1517,7 +1533,7 @@ function findCaptchaChannel(provider) {
 
 function hasCaptchaChannelConfig(channel) {
   if (!channel) return false;
-  if (channel.provider === "custom") {
+  if (channel.provider === "custom" || channel.provider === "test_nine") {
     return Boolean(String(channel.url || "").trim());
   }
   return Boolean(String(channel.userkey || "").trim());

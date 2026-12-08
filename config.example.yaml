@@ -47,6 +47,10 @@ captcha:
       url: ""        # 完整的接口地址，如 https://gt.example.com/nine，按填写内容原样请求
       api_key: ""    # 选填，填写后通过请求头 X-API-Key 发送
       timeout: 120
+    - provider: test_nine  # Test-Nine：无需 Token/API Key，支持极验 v3/v4
+      enable: false
+      url: ""        # Test-Nine 接口地址，v3 传 gt/challenge，v4 传 version=4&captcha_id
+      timeout: 120
 
 schedule:
   enable: false

@@ -961,7 +961,7 @@ Web 控制台的「设备信息」面板可以：
 
 ### 验证码识别
 
-项目默认不会自动处理验证码。验证码识别按渠道配置，目前支持打码狗和自定义接口；同一时间只会使用一个渠道，Web 控制台中勾选其中一个会自动取消另一个。
+项目默认不会自动处理验证码。验证码识别按渠道配置，目前支持打码狗、自定义接口和 Test-Nine；同一时间只会使用一个渠道，Web 控制台中勾选其中一个会自动取消另一个。
 
 ```yaml
 captcha:
@@ -976,6 +976,10 @@ captcha:
       url: ""
       api_key: ""
       timeout: 120
+    - provider: test_nine
+      enable: false
+      url: ""
+      timeout: 120
 ```
 
 说明：
@@ -983,14 +987,32 @@ captcha:
 | 设置 | 说明 |
 | --- | --- |
 | `max_retries` | 每次触发验证码后最多重新获取并识别的次数 |
-| `channels[].provider` | 打码渠道，目前支持 `damagou`、`custom` |
+| `channels[].provider` | 打码渠道，目前支持 `damagou`、`custom`、`test_nine` |
 | `channels[].enable` | 是否启用该渠道 |
 | `channels[].userkey` | 打码狗用户 `userkey`（仅 `damagou`） |
-| `channels[].url` | 自定义接口的完整地址，按填写内容原样请求，路径不限（仅 `custom`） |
-| `channels[].api_key` | 自定义接口的 API Key，选填；填写后通过请求头 `X-API-Key` 发送，留空则不发送（仅 `custom`） |
-| `channels[].timeout` | 调用打码接口的超时时间，单位秒；`damagou` 默认 60，`custom` 默认 120 |
+| `channels[].url` | 自定义接口或 Test-Nine 的完整地址，按填写内容原样请求，路径不限（`custom`、`test_nine`） |
+| `channels[].api_key` | 自定义接口的 API Key，选填；填写后通过请求头 `X-API-Key` 发送，留空则不发送（仅 `custom`；`test_nine` 不需要） |
+| `channels[].timeout` | 调用打码接口的超时时间，单位秒；`damagou` 默认 60，`custom`、`test_nine` 默认 120 |
 
 打码狗的 `type` 默认不需要设置；识别困难时可以在配置文件中给该渠道补 `type: "1006"`，会增加积分消耗。
+
+#### Test-Nine 接口
+
+选择「Test-Nine（无需 Token）」后，程序会直接向配置的完整 URL 发起 GET 请求，不会发送 `token`、`api_key` 或额外鉴权请求头。
+
+- 极验 v3：只传递 `gt`、`challenge` 两个查询参数，识别结果优先读取响应 JSON 的 `data.validate` 字段，也兼容顶层 `validate`。原始 `challenge` 会沿用触发识别时收到的值。
+- 极验 v4（如星布谷地）：使用 `version=4&captcha_id=<验证ID>`，有 `risk_type` 时会一并传入。识别结果读取 `lot_number`、`captcha_output`、`pass_token`、`gen_time`，可位于响应顶层、`data`、`data.result` 或 `result` 下。
+
+配置示例：
+
+```yaml
+- provider: test_nine
+  enable: true
+  url: "https://你的-test-nine-接口地址"
+  timeout: 120
+```
+
+请将 `url` 替换为你实际使用的接口地址。该接口需要返回 JSON：v3 需包含非空的 `data.validate`（或顶层 `validate`），v4 需包含完整的 `lot_number`、`captcha_output`、`pass_token`、`gen_time`。本项目不会在 URL 中自动追加其他路径。
 
 #### 自定义接口
 

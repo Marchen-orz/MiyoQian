@@ -21,14 +21,48 @@ CUSTOM_RETRY_WITH_DELAY = {42901, 50301, 50302}
 PROVIDER_LABELS = {
     "damagou": "打码狗",
     "custom": "自定义接口",
+    "test_nine": "Test-Nine",
 }
 DAMAGOU_BALANCE_INSUFFICIENT_MESSAGE = "打码狗余额不足，请充值后重试"
 
 
+V4_FIELDS = ("lot_number", "captcha_output", "pass_token", "gen_time")
+
+
 @dataclass(frozen=True)
 class CaptchaSolution:
-    validate: str
-    challenge: str
+    validate: str = ""
+    challenge: str = ""
+    # 极验 v4：没有 challenge/validate，改用下面这组证明字段
+    captcha_id: str = ""
+    lot_number: str = ""
+    captcha_output: str = ""
+    pass_token: str = ""
+    gen_time: str = ""
+
+    @property
+    def is_v4(self) -> bool:
+        return all(getattr(self, field) for field in V4_FIELDS)
+
+
+def is_v4_challenge(data: Mapping[str, Any]) -> bool:
+    """判断签到/验证码响应是否要求极验 v4。
+
+    米哈游可能用 use_v4、captcha_version 或 gt_version 标记；v4 响应没有 challenge。
+    """
+    if _truthy(data.get("use_v4")):
+        return True
+    version = str(data.get("captcha_version") or data.get("gt_version") or "").strip().lower()
+    if version in {"4", "v4"}:
+        return True
+    # v4 带 risk_type 且没有 v3 的 challenge；v3 响应不会返回 risk_type
+    return bool(str(data.get("risk_type") or "").strip()) and not str(data.get("challenge") or "").strip()
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def is_enabled(config: dict[str, Any]) -> bool:
@@ -49,8 +83,11 @@ def solve_game_captcha(
     gt: str,
     challenge: str,
     emit: Callable[[str], None] | None = None,
+    *,
+    use_v4: bool = False,
+    risk_type: str = "",
 ) -> CaptchaSolution | None:
-    return _solve(client, config, gt, challenge, None, emit)
+    return _solve(client, config, gt, challenge, None, emit, use_v4=use_v4, risk_type=risk_type)
 
 
 def solve_bbs_captcha(
@@ -60,8 +97,20 @@ def solve_bbs_captcha(
     challenge: str,
     geetest_success: int | None = None,
     emit: Callable[[str], None] | None = None,
+    *,
+    use_v4: bool = False,
+    risk_type: str = "",
 ) -> CaptchaSolution | None:
-    return _solve(client, config, gt, challenge, geetest_success, emit)
+    return _solve(
+        client,
+        config,
+        gt,
+        challenge,
+        geetest_success,
+        emit,
+        use_v4=use_v4,
+        risk_type=risk_type,
+    )
 
 
 def _solve(
@@ -71,12 +120,35 @@ def _solve(
     challenge: str,
     geetest_success: int | None,
     emit: Callable[[str], None] | None,
+    *,
+    use_v4: bool = False,
+    risk_type: str = "",
 ) -> CaptchaSolution | None:
     channel = _active_channel(config)
     if not channel:
         return None
-    if channel.get("provider") == "custom":
+    provider = channel.get("provider")
+    if provider == "custom":
+        if use_v4:
+            if emit:
+                emit(f"{active_provider_label(config)}暂不支持极验 v4")
+            return None
         return _solve_custom(client, config, channel, gt, challenge, emit)
+    if provider == "test_nine":
+        return _solve_test_nine(
+            client,
+            config,
+            channel,
+            gt,
+            challenge,
+            emit,
+            use_v4=use_v4,
+            risk_type=risk_type,
+        )
+    if use_v4:
+        if emit:
+            emit(f"{active_provider_label(config)}暂不支持极验 v4")
+        return None
     return _solve_damagou(client, config, channel, gt, challenge, geetest_success, emit)
 
 
@@ -161,6 +233,92 @@ def _solve_custom(
     return None
 
 
+def _solve_test_nine(
+    client: ApiClient,
+    config: dict[str, Any],
+    channel: dict[str, Any],
+    gt: str,
+    challenge: str,
+    emit: Callable[[str], None] | None,
+    *,
+    use_v4: bool = False,
+    risk_type: str = "",
+) -> CaptchaSolution | None:
+    """调用无需 Token/API Key 的 Test-Nine 接口。
+
+    v3：GET 只携带 gt、challenge，读取 data.validate。
+    v4：GET 携带 version=4、captcha_id（即 gt），可选 risk_type，
+        读取 lot_number、captcha_output、pass_token、gen_time。
+    """
+    label = active_provider_label(config)
+    try:
+        url = str(channel.get("url") or "").strip()
+        if use_v4:
+            params: dict[str, Any] = {"version": "4", "captcha_id": gt}
+            if risk_type:
+                params["risk_type"] = risk_type
+        else:
+            params = {"gt": gt, "challenge": challenge}
+        data = client.get_json(
+            url,
+            params=params,
+            timeout=float(channel.get("timeout") or 120),
+            # 与其他识别渠道一致：读超时由原调用方重新获取验证码，避免重复使用 challenge
+            retries=0,
+        )
+        if use_v4:
+            solution = _parse_v4_response(data, gt)
+            if not solution and emit:
+                reason = data.get("message") or data.get("msg") or "返回数据中没有 lot_number 等 v4 字段"
+                emit(f"{label}验证码识别失败: {reason}")
+            return solution
+        payload = data.get("data")
+        validate = ""
+        if isinstance(payload, Mapping):
+            validate = str(payload.get("validate") or "").strip()
+        # 兼容少数直接返回 {"validate": "..."} 的接口实现。
+        if not validate:
+            validate = str(data.get("validate") or "").strip()
+        if not validate:
+            reason = data.get("message") or data.get("msg") or "返回数据中没有 validate"
+            if emit:
+                emit(f"{label}验证码识别失败: {reason}")
+            return None
+        return CaptchaSolution(validate=validate, challenge=challenge)
+    except Exception as exc:
+        if emit:
+            emit(f"{label}验证码识别失败: {exc}")
+        return None
+
+
+def _parse_v4_response(data: Mapping[str, Any], captcha_id: str) -> CaptchaSolution | None:
+    """从 Test-Nine 的 v4 响应中提取证明字段。
+
+    兼容字段直接位于顶层、data、data.result 或 result 下的几种返回形式。
+    """
+    candidates = [data]
+    for key in ("data", "result"):
+        value = data.get(key)
+        if isinstance(value, Mapping):
+            candidates.append(value)
+            nested = value.get("result")
+            if isinstance(nested, Mapping):
+                candidates.append(nested)
+    for payload in candidates:
+        if not all(str(payload.get(field) or "").strip() for field in V4_FIELDS):
+            continue
+        return CaptchaSolution(
+            validate=str(payload.get("validate") or "").strip(),
+            challenge=str(payload.get("challenge") or "").strip(),
+            captcha_id=str(payload.get("captcha_id") or captcha_id).strip(),
+            lot_number=str(payload.get("lot_number") or "").strip(),
+            captcha_output=str(payload.get("captcha_output") or "").strip(),
+            pass_token=str(payload.get("pass_token") or "").strip(),
+            gen_time=str(payload.get("gen_time") or "").strip(),
+        )
+    return None
+
+
 def _response_code(data: Mapping[str, Any]) -> int | None:
     try:
         return int(data.get("code"))  # type: ignore[arg-type]
@@ -197,7 +355,7 @@ def _channel_configured(channel: Mapping[str, Any]) -> bool:
     provider = str(channel.get("provider") or "")
     if provider == "damagou":
         return bool(str(channel.get("userkey") or "").strip())
-    if provider == "custom":
+    if provider in {"custom", "test_nine"}:
         return bool(str(channel.get("url") or "").strip())
     return False
 
