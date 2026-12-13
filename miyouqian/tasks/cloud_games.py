@@ -375,13 +375,22 @@ def fetch_cloud_game_token(
         json={"ticket": ticket, "token_type": 4},
         headers=web_headers,
     )
+    inner_client = getattr(client, "_client", None)
+    if inner_client is not None and hasattr(inner_client, "cookies"):
+        inner_client.cookies.clear()
     if qr_status.get("retcode") != 0:
         raise CloudAuthError(
             f"查询云游戏登录状态失败: {qr_status.get('message')}({qr_status.get('retcode')})"
         )
-    status = str((qr_status.get("data") or {}).get("status") or "")
+    qr_data = qr_status.get("data") or {}
+    status = str(qr_data.get("status") or "")
     if status != "Confirmed":
         raise CloudAuthError(f"云游戏登录未确认: status={status or 'unknown'}")
+    realname_info = qr_data.get("realname_info")
+    if isinstance(realname_info, dict) and realname_info.get("required"):
+        raise CloudAuthError("该账号未完成实名认证，无法登录云游戏")
+    if qr_data.get("need_realperson"):
+        raise CloudAuthError("该账号需要完成实人认证，无法自动登录云游戏")
     web_cookie = extract_cookie_header(response_headers)
     if not web_cookie:
         raise CloudAuthError("云游戏登录成功但未返回游戏域 Cookie")

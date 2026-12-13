@@ -23,23 +23,41 @@ TASK_NAMES = {"checkin": "社区签到", "read": "看帖任务", "like": "点赞
 
 
 def pending_missions(state: dict[str, Any], forum_count: int) -> dict[str, int]:
-    """只安排当前账号进度列表里存在且尚未完成的任务。"""
+    """按当前账号进度安排待执行的已支持任务（社区签到/看帖/点赞/分享）。
+
+    getUserMissionsState 的 states 只返回今日已触发过（happened_times >= 1）的任务：
+    - can_get_points <= 0 时今日米游币已达上限，直接跳过；
+    - can_get_points > 0 时，states 中未出现的已支持任务视为尚未开始。
+    """
+    can_get = parse_optional_int(state.get("can_get_points"))
+    if can_get is not None and can_get <= 0:
+        return {}
     defaults = {"checkin": max(1, forum_count), "read": 3, "like": 5, "share": 1}
-    remaining: dict[str, int] = {}
+    seen: dict[str, int] = {}
     for mission in state.get("states") or []:
         if not isinstance(mission, dict):
             continue
         task = MISSION_KEYS.get(str(mission.get("mission_key"))) or MISSION_IDS.get(
             parse_optional_int(mission.get("mission_id"))
         )
-        if not task or parse_bool(mission.get("is_get_award", False)):
+        if not task:
+            continue
+        if parse_bool(mission.get("is_get_award", False)):
+            seen[task] = 0
             continue
         target = parse_optional_int(mission.get("threshold"))
         if target is None:
             target = defaults[task]
         done = max(0, parse_optional_int(mission.get("happened_times")) or 0)
-        if target > done:
-            remaining[task] = max(remaining.get(task, 0), target - done)
+        seen[task] = max(seen.get(task, 0), max(0, target - done))
+
+    remaining: dict[str, int] = {}
+    for task in TASK_NAMES:
+        if task in seen:
+            if seen[task] > 0:
+                remaining[task] = seen[task]
+        elif can_get is not None and can_get > 0:
+            remaining[task] = defaults[task]
     return remaining
 
 
@@ -85,7 +103,8 @@ class BbsTasks:
             plan = pending_missions(state, len(sign_forums))
             skipped.extend(name for key, name in TASK_NAMES.items() if key not in plan)
             summary = "、".join(f"{TASK_NAMES[k]} × {n}" for k, n in plan.items())
-            self._add(messages, f"智能模式：{summary or '没有待执行的已支持任务'}")
+            empty_hint = "今日米游币已达上限，无需执行任务" if can_get <= 0 else "没有待执行的已支持任务"
+            self._add(messages, f"智能模式：{summary or empty_hint}")
             if plan and not sign_forums:
                 failed.append("未选择有效版块")
                 self._add(messages, "未选择有效版块，请在米游币任务中选择版块")
@@ -118,6 +137,23 @@ class BbsTasks:
             success.extend(result["success"])
             failed.extend(result["failed"])
             self._sleep()
+            if smart and any(plan.get(key, 0) > 0 for key in ("read", "like", "share")):
+                # 社区签到后复查一次进度：新规号打完卡 can_get_points 会直接归零，避免白跑看帖/点赞/分享
+                try:
+                    after_sign = self._task_state()
+                except Exception:
+                    after_sign = {}
+                if after_sign:
+                    state = after_sign
+                    refreshed = pending_missions(state, len(sign_forums))
+                    for key in ("read", "like", "share"):
+                        if key in plan and key not in refreshed:
+                            plan.pop(key, None)
+                            skipped.append(TASK_NAMES[key])
+                        elif key in refreshed:
+                            plan[key] = refreshed[key]
+                    if not any(plan.get(key, 0) > 0 for key in ("read", "like", "share")):
+                        self._add(messages, "智能模式：社区签到后今日米游币已达上限，跳过看帖/点赞/分享")
         interactions = {"read": self._read, "like": self._like, "share": self._share}
         post_count = max(plan.get(key, 0) for key in interactions)
         if post_count:
