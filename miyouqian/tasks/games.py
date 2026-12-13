@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import random
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from .. import constants as c
 from ..auth.login import refresh_cookie_token
@@ -127,7 +127,7 @@ class GameCheckin:
                     failed.append(f"{label} {reason}")
                     continue
                 sign_data = result.get("data") or {}
-                if sign_data.get("success") == 1:
+                if is_sign_risk(sign_data):
                     result = self._retry_captcha_sign(messages, game, role, result)
                     if result.get("retcode") == -5003:
                         reward = describe_award(awards, day_index)
@@ -135,7 +135,7 @@ class GameCheckin:
                         success.append(f"{label} 已签到 {reward}")
                         continue
                     sign_data = result.get("data") or {}
-                    if result.get("retcode") != 0 or sign_data.get("success") == 1:
+                    if result.get("retcode") != 0 or is_sign_risk(sign_data):
                         if not captcha.is_enabled(self.config):
                             self._add(messages, f"{nickname}({uid}) 触发验证码，本次跳过")
                         else:
@@ -214,19 +214,13 @@ class GameCheckin:
         self,
         game: dict[str, Any],
         role: dict[str, Any],
-        solution: captcha.CaptchaSolution | None = None,
+        solution: captcha.Solution | None = None,
         log: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         def headers() -> dict[str, str]:
             result = self._headers(game)
             if solution:
-                result.update(
-                    {
-                        "x-rpc-challenge": solution.challenge,
-                        "x-rpc-validate": solution.validate,
-                        "x-rpc-seccode": f"{solution.validate}|jordan",
-                    }
-                )
+                result.update(solution.sign_headers())
             return result
 
         return self.verifier.post(
@@ -247,19 +241,15 @@ class GameCheckin:
         sign_data: dict[str, Any],
         attempt: int,
         max_retries: int,
-    ) -> captcha.CaptchaSolution | None:
+    ) -> captcha.Solution | None:
         # 签到接口的 success 表示是否触发风控，不是极验的宕机标记，不能传给打码渠道
         task = captcha.parse_task({**sign_data, "success": None})
         if not task or not captcha.is_enabled(self.config):
             return None
-        if task.version != 3:
-            # 签到接口只见过 v3，v4 结果该放进哪些请求头没有可参考的实现，先不猜
-            self._add(messages, "游戏社区签到触发了极验 v4 验证码，暂不支持自动处理")
-            return None
         provider = captcha.active_provider_label(self.config)
         self._add(messages, f"游戏社区签到触发验证码，正在调用{provider}识别({attempt}/{max_retries})")
         solution = captcha.solve(self.client, self.config, task, self.emit)
-        if not isinstance(solution, captcha.CaptchaSolution):
+        if not solution:
             self._add(messages, "游戏社区签到验证码识别失败，准备重新获取验证码")
             return None
         return solution
@@ -285,12 +275,17 @@ class GameCheckin:
             current = self._sign(game, role, solution, lambda m: self._add(messages, m))
             if current.get("retcode") == -5003:
                 return current
-            if current.get("retcode") == 0 and (current.get("data") or {}).get("success") != 1:
+            if current.get("retcode") == 0 and not is_sign_risk(current.get("data") or {}):
                 return current
             if attempt < max_retries:
                 self._add(messages, "游戏社区签到验证码提交失败，准备重新获取验证码")
                 current = self._sign(game, role, log=lambda m: self._add(messages, m))
         return current
+
+
+def is_sign_risk(sign_data: Mapping[str, Any]) -> bool:
+    """判断游戏签到响应是否触发内嵌风控（v3 返回 success=1，v4 返回 is_risk=true）。"""
+    return bool(sign_data.get("is_risk")) or sign_data.get("success") == 1
 
 
 def describe_award(awards: list[dict[str, Any]], index: int) -> str:

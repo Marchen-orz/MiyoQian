@@ -37,6 +37,7 @@ class CaptchaTask:
     success: int | None = None
     captcha_id: str = ""
     risk_type: str = ""
+    user_info: str = ""
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,16 @@ class CaptchaSolution:
             "geetest_seccode": f"{self.validate}|jordan",
         }
 
+    def aigis_body(self) -> dict[str, str]:
+        return self.verification_body()
+
+    def sign_headers(self) -> dict[str, str]:
+        return {
+            "x-rpc-challenge": self.challenge,
+            "x-rpc-validate": self.validate,
+            "x-rpc-seccode": f"{self.validate}|jordan",
+        }
+
 
 @dataclass(frozen=True)
 class CaptchaSolutionV4:
@@ -65,26 +76,62 @@ class CaptchaSolutionV4:
     gen_time: str
 
     def verification_body(self) -> dict[str, str]:
+        """misc/api/verifyVerification 校验体（米游社 App GeeVerificationVoBean / 米游铺一致）。"""
+        return {
+            "captcha_version": "v4",
+            "lot_number": self.lot_number,
+            "captcha_output": self.captcha_output,
+            "pass_token": self.pass_token,
+            "gen_time": self.gen_time,
+        }
+
+    def aigis_body(self) -> dict[str, str]:
+        """通行证 x-rpc-aigis 回传体，与 gt4.js 的 getValidate() 原样一致。"""
         return asdict(self)
+
+    def sign_headers(self) -> dict[str, str]:
+        """游戏签到 /event/luna/<signgame>/sign 重试请求头。"""
+        return {
+            "x-rpc-captcha_version": "v4",
+            "x-rpc-gt_version": "v4",
+            "x-rpc-lot_number": self.lot_number,
+            "x-rpc-captcha_output": self.captcha_output,
+            "x-rpc-pass_token": self.pass_token,
+            "x-rpc-gen_time": self.gen_time,
+        }
 
 
 Solution = CaptchaSolution | CaptchaSolutionV4
 
 
-def parse_task(raw: Mapping[str, Any]) -> CaptchaTask | None:
+def parse_task(raw: Mapping[str, Any], *, user_info: str = "") -> CaptchaTask | None:
     """自动判断验证码版本。
 
-    v4 时米游社仍把 captcha_id 放在 gt 字段里，并且不返回 challenge，
-    以 use_v4 为准，缺失时看有没有 challenge / risk_type。
+    支持米游社的三种形态：
+    - 1034 createVerification：v3 返回 gt/challenge；v4 返回 captcha_id/risk_type（gt 和 challenge 为空）
+    - 登录 x-rpc-aigis：v4 仍把 captcha_id 放在 gt 字段，用 use_v4=true 区分，并透传 user_info
+    - 游戏签到 /sign：v3 在顶层返回 gt/challenge；v4 在 geetest_v4 或 v4_info 里返回 captcha_id/risk_type
     """
-    gt = str(raw.get("gt") or raw.get("captcha_id") or "").strip()
+    nested = raw.get("geetest_v4") if isinstance(raw.get("geetest_v4"), Mapping) else raw.get("v4_info")
+    if isinstance(nested, Mapping):
+        nested_cid = str(nested.get("captcha_id") or nested.get("gt") or "").strip()
+        if nested_cid:
+            return CaptchaTask(
+                version=4,
+                captcha_id=nested_cid,
+                risk_type=str(nested.get("risk_type") or "").strip(),
+                user_info=user_info.strip(),
+            )
+    captcha_id = str(raw.get("captcha_id") or "").strip()
+    gt = str(raw.get("gt") or "").strip()
     challenge = str(raw.get("challenge") or "").strip()
     risk_type = str(raw.get("risk_type") or "").strip()
-    if not gt:
-        return None
-    if _truthy(raw.get("use_v4")) or (not challenge and risk_type):
-        return CaptchaTask(version=4, captcha_id=gt, risk_type=risk_type)
-    if not challenge:
+    if _truthy(raw.get("use_v4")) or (not challenge and (captcha_id or (gt and risk_type))):
+        cid = captcha_id or gt
+        if not cid:
+            return None
+        return CaptchaTask(version=4, captcha_id=cid, risk_type=risk_type, user_info=user_info.strip())
+    if not gt or not challenge:
         return None
     return CaptchaTask(version=3, gt=gt, challenge=challenge, success=_optional_int(raw.get("success")))
 
@@ -174,6 +221,8 @@ def _solve_custom(
             params = {"version": 4, "captcha_id": task.captcha_id}
             if task.risk_type:
                 params["risk_type"] = task.risk_type
+            if task.user_info:
+                params["user_info"] = task.user_info
         else:
             params = {"version": 3, "gt": task.gt, "challenge": task.challenge}
         api_key = str(channel.get("api_key") or "").strip()

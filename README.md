@@ -1002,7 +1002,7 @@ captcha:
 开启验证码识别后，以下情况会自动打码：
 
 - 游戏签到、米游币任务（任务状态、签到、看帖、点赞、分享）、商品兑换等任何米游社接口返回 `1034`：调用 `createVerification` 获取验证码，识别并通过 `verifyVerification` 校验后，带上 `x-rpc-challenge` 重发原请求。这一步需要账号有 `stoken`。
-- 游戏签到返回 `success = 1`（风控）：沿用签到返回的 `gt` / `challenge` 识别后重签。
+- 游戏签到返回内嵌风控（v3 的 `success = 1` + `gt` / `challenge`，或 v4 的 `is_risk = true` + `geetest_v4` / `v4_info`）：自动按版本识别并带上对应校验请求头重签。
 - 验证码登录要求人机验证（`x-rpc-aigis`）：先自动识别；未开启识别或识别失败时，再弹出官方验证窗口手动完成。
 
 识别、校验或提交失败时，会重新获取验证码并重试，最多执行 `max_retries` 次。

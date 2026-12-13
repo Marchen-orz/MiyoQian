@@ -259,7 +259,8 @@ class CaptchaLogin(PassportLogin):
             inner = outer.get("data")
             inner = json.loads(inner) if isinstance(inner, str) else inner
             session_id = str(outer.get("session_id") or "")
-            task = captchalib.parse_task(inner if isinstance(inner, dict) else {})
+            user_info = json.dumps({"session_id": session_id}, separators=(",", ":")) if session_id else ""
+            task = captchalib.parse_task(inner if isinstance(inner, dict) else {}, user_info=user_info)
         except (ValueError, AttributeError):
             task, session_id = None, ""
         if not task or not session_id:
@@ -269,7 +270,7 @@ class CaptchaLogin(PassportLogin):
         solution = captchalib.solve(self.client, self.config, task, self.emit)
         if not solution:
             return ""
-        result = json.dumps(solution.verification_body(), separators=(",", ":"))
+        result = json.dumps(solution.aigis_body(), separators=(",", ":"))
         return f"{session_id};{base64.b64encode(result.encode('utf-8')).decode('ascii')}"
 
     def _captcha_headers(self, aigis: str, create: bool) -> dict[str, str]:

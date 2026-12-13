@@ -12,7 +12,7 @@ X-API-Key: <API Key>
 ```
 
 ```http
-GET {接口地址}?version=4&captcha_id=<captcha_id>&risk_type=<risk_type> HTTP/1.1
+GET {接口地址}?version=4&captcha_id=<captcha_id>&risk_type=<risk_type>&user_info=<user_info> HTTP/1.1
 X-API-Key: <API Key>
 ```
 
@@ -22,7 +22,8 @@ X-API-Key: <API Key>
 | `gt` | v3 | 极验 `gt`，客户端原样传入 |
 | `challenge` | v3 | 极验 `challenge`，客户端原样传入，用过一次即作废 |
 | `captcha_id` | v4 | 极验 `captcha_id`，即 `gcaptcha4.geetest.com/load` 请求中的同名参数 |
-| `risk_type` | v4 | 选填。米游社指定的验证形式（如 `slide`、`icon`），没有时不发送；服务端 `load` 时应原样带上 |
+| `risk_type` | v4 | 选填。米游社指定的验证形式（可能是纯类型名如 `slide`、`icon`，也可能是带签名的串如 `icon\|<ts>\|<nonce>\|<hmac>`），没有时不发送；服务端 `load` 时必须原样带上，不要截断或校验枚举值 |
+| `user_info` | v4 | 选填。部分场景（如通行证登录 AIGIS）会传 JSON 字符串（如 `{"session_id":"..."}`），没有时不发送；服务端 `load` 时应原样作为 `user_info` 参数带上 |
 
 | 项 | 说明 |
 |---|---|
