@@ -180,9 +180,10 @@ def command_show(config_path: pathlib.Path) -> int:
     cloud_account_count = sum(
         1
         for account in config.get("accounts", [])
-        if any(
-            str(((account.get("cloud_games") or {}).get("tokens") or {}).get(key) or "").strip()
-            for key in enabled_cloud_games
+        if account_region(account) != REGION_OS
+        and any(
+            key in enabled_cloud_games
+            for key in ((account.get("cloud_games") or {}).get("enabled") or [])
         )
     )
     print(f"配置文件: {config_path.resolve()}")
@@ -191,7 +192,7 @@ def command_show(config_path: pathlib.Path) -> int:
     print(f"游戏社区签到: {config.get('features', {}).get('game_checkin', True)} ({games})")
     print(
         f"云游戏签到: {config.get('features', {}).get('cloud_game_checkin', False)} "
-        f"({cloud_games or '未选择'}; 已配置 {cloud_account_count} 个账号)"
+        f"({cloud_games or '未选择'}; 已勾选 {cloud_account_count} 个账号)"
     )
     print(f"米游币社区任务: {config.get('features', {}).get('bbs_tasks', False)}")
     schedule = config.get("schedule", {})

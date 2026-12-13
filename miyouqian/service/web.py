@@ -39,6 +39,7 @@ from ..core.config import (
     log_path,
     normalize_config,
     normalize_push_channels,
+    preserve_account_cloud_tokens,
     preserve_shop_plan_runtime,
     save_config,
     update_notify_state_path,
@@ -373,7 +374,12 @@ class WebApp:
 
     def get_config(self) -> dict[str, Any]:
         with self.lock:
-            return json.loads(json.dumps(self.config, ensure_ascii=False))
+            payload = json.loads(json.dumps(self.config, ensure_ascii=False))
+        for account in payload.get("accounts", []):
+            cloud = account.get("cloud_games")
+            if isinstance(cloud, dict):
+                cloud.pop("tokens", None)
+        return payload
 
     def set_config(self, payload: dict[str, Any]) -> None:
         if not isinstance(payload, dict):
@@ -386,6 +392,7 @@ class WebApp:
         with self.lock:
             old_config = copy.deepcopy(self.config)
             preserve_push_channel_secrets(old_config, payload)
+            preserve_account_cloud_tokens(old_config, payload)
             preserve_shop_plan_runtime(old_config, payload)
             # 设备档案只通过「设备信息」的专用接口改；页面里那份可能是旧的，
             # 照单全收会把刚申请到的 device_fp 覆盖掉

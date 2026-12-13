@@ -302,8 +302,6 @@ function updateTaskDependencyState() {
       state.textContent = bbsToggle.checked ? bbsStateText(smart.checked, count) : "已关闭";
     }
   }
-
-  updateAccountCloudGameInputs();
 }
 
 function setTaskGroupDisabled(groupId, selector, disabled) {
@@ -361,16 +359,6 @@ function renderTaskButtons() {
     .join("");
   host.querySelectorAll("[data-open-task]").forEach((button) => {
     button.addEventListener("click", () => openTaskModal(button.dataset.openTask));
-  });
-}
-
-function updateAccountCloudGameInputs() {
-  document.querySelectorAll(".account-cloud").forEach((section) => {
-    section.classList.remove("is-disabled");
-  });
-  document.querySelectorAll("[data-account-cloud-token]").forEach((input) => {
-    const isStarrail = input.dataset.accountCloudToken === "starrail";
-    input.disabled = isStarrail;
   });
 }
 
@@ -781,7 +769,7 @@ function renderTaskModalBody() {
       <div class="task-group" id="cloudGameTaskGroup">
         <div class="choice-toggles cols-3" id="cloudGameChips"></div>
       </div>
-      <p class="task-note">仅对国服账号生效，国际服账号会自动跳过。</p>
+      <p class="task-note">仅对国服账号生效，国际服账号会自动跳过；在账号卡片的「云游戏凭证」中勾选对应游戏，凭证会通过米游社登录自动获取与刷新。</p>
     `;
     renderCloudGames();
     return;
@@ -1817,8 +1805,8 @@ function accountCard(account, index) {
        <input data-field="name" type="hidden" value="${escapeAttr(account.name || "")}" />`;
   const cloudChip = overseas
     ? ""
-    : `<span class="acc-chip ${cloudCount ? "on" : ""}">
-         <svg><use href="#i-cloud"></use></svg>${cloudCount ? `云游戏 ${cloudCount}/2` : "云游戏未配置"}
+    : `<span class="acc-chip ${cloudCount ? "on" : ""}" data-cloud-chip="${index}">
+         <svg><use href="#i-cloud"></use></svg>${cloudCount ? `云游戏 ${cloudCount}/2` : "云游戏未勾选"}
        </span>`;
   const loginHint = overseas
     ? "点「粘贴 Cookie」填入 HoYoLAB 的 cookie"
@@ -1837,7 +1825,7 @@ function accountCard(account, index) {
     : loggedIn ? "刷新登录" : "登录方式";
   const cloudButton = overseas
     ? ""
-    : `<button class="ghost ${cloudOpen || cloudCount ? "is-active" : ""}" type="button" data-toggle-cloud="${index}" title="云游戏签到凭证">
+    : `<button class="ghost ${cloudOpen || cloudCount ? "is-active" : ""}" type="button" data-toggle-cloud="${index}" title="云游戏签到">
          <svg><use href="#i-cloud"></use></svg>
          <span>云游戏凭证</span>
        </button>`;
@@ -1886,31 +1874,35 @@ function accountCard(account, index) {
       <input data-field="stoken" type="hidden" value="${escapeAttr(account.stoken || "")}" />
       <input data-field="mid" type="hidden" value="${escapeAttr(account.mid || "")}" />
       <textarea class="hidden-field" data-field="cookie">${escapeHtml(account.cookie || "")}</textarea>
-      ${overseas ? accountCloudGameHiddenFields(account.cloud_games?.tokens || {}) : accountCloudGameFields(account, index)}
+      ${overseas ? "" : accountCloudGameFields(account, index)}
       <div class="account-login-slot" data-login-slot="${index}"></div>
     </article>
   `;
 }
 
+function accountCloudEnabled(account) {
+  const raw = account?.cloud_games?.enabled;
+  if (!Array.isArray(raw)) return [];
+  return ["genshin", "zzz"].filter((key) => raw.includes(key));
+}
+
 function accountCloudCount(account) {
-  const tokens = account.cloud_games?.tokens || {};
-  return ["genshin", "zzz"].filter((key) => String(tokens[key] || "").trim()).length;
+  return accountCloudEnabled(account).length;
 }
 
 function accountCloudGameFields(account, index) {
-  const cloudGames = account.cloud_games || {};
-  const tokens = cloudGames.tokens || {};
+  const enabled = new Set(accountCloudEnabled(account));
   if (!expandedCloudAccounts.has(index)) {
-    return accountCloudGameHiddenFields(tokens);
+    return accountCloudGameHiddenFields(enabled);
   }
-  const rows = cloudGameOptions
+  const toggles = cloudGameOptions
     .map(([key, label, disabled, reason]) => {
       const title = reason ? ` title="${escapeAttr(reason)}"` : "";
-      const placeholder = disabled ? "不可配置" : "x-rpc-combo_token";
+      const checked = !disabled && enabled.has(key);
       return `
-        <label class="cloud-token-row ${disabled ? "disabled" : ""}"${title}>
+        <label class="choice-toggle ${disabled ? "is-disabled" : ""}"${title}>
+          <input type="checkbox" data-account-cloud-game="${key}" ${checked ? "checked" : ""} ${disabled ? 'data-cloud-game-disabled="1" disabled' : "data-autosave"} />
           <span>${label}</span>
-          <input data-account-cloud-token="${key}" type="password" value="${escapeAttr(tokens[key] || "")}" placeholder="${placeholder}" autocomplete="off" data-autosave ${disabled ? "disabled" : ""} />
         </label>
       `;
     })
@@ -1919,18 +1911,33 @@ function accountCloudGameFields(account, index) {
     <div class="account-cloud">
       <div class="account-subhead">
         <strong>云游戏签到</strong>
-        <small>从云游戏网页请求头复制 X-Rpc-Combo_token</small>
+        <small>使用米游社登录自动获取并刷新凭证</small>
       </div>
-      <div class="cloud-token-list">${rows}</div>
+      <div class="choice-toggles cols-3">${toggles}</div>
     </div>
   `;
 }
 
-function accountCloudGameHiddenFields(tokens) {
+function accountCloudGameHiddenFields(enabled) {
   return `
-    <input data-account-cloud-token="genshin" type="hidden" value="${escapeAttr(tokens.genshin || "")}" />
-    <input data-account-cloud-token="zzz" type="hidden" value="${escapeAttr(tokens.zzz || "")}" />
+    <input data-account-cloud-enabled="genshin" type="hidden" value="${enabled.has("genshin") ? "1" : "0"}" />
+    <input data-account-cloud-enabled="zzz" type="hidden" value="${enabled.has("zzz") ? "1" : "0"}" />
   `;
+}
+
+function syncAccountCloudBadge(row) {
+  if (!row) return;
+  const index = Number(row.dataset.index);
+  const count = collectAccountCloudGames(row).enabled.length;
+  const chip = row.querySelector(`[data-cloud-chip="${index}"]`);
+  if (chip) {
+    chip.classList.toggle("on", count > 0);
+    chip.innerHTML = `<svg><use href="#i-cloud"></use></svg>${count ? `云游戏 ${count}/2` : "云游戏未勾选"}`;
+  }
+  const button = row.querySelector(`[data-toggle-cloud="${index}"]`);
+  if (button) {
+    button.classList.toggle("is-active", expandedCloudAccounts.has(index) || count > 0);
+  }
 }
 
 function shiftExpandedCloudAccounts(removedIndex) {
@@ -2044,16 +2051,23 @@ function collectCaptchaChannel(row) {
 }
 
 function collectAccountCloudGames(row) {
-  const tokens = {};
-  row.querySelectorAll("[data-account-cloud-token]").forEach((field) => {
-    tokens[field.dataset.accountCloudToken] = field.value.trim();
+  const checkboxes = Array.from(
+    row.querySelectorAll("[data-account-cloud-game]:not([data-cloud-game-disabled])"),
+  );
+  if (checkboxes.length > 0) {
+    return {
+      enabled: checkboxes
+        .filter((field) => field.checked)
+        .map((field) => field.dataset.accountCloudGame),
+    };
+  }
+  const enabled = [];
+  row.querySelectorAll("[data-account-cloud-enabled]").forEach((field) => {
+    if (field.value === "1") {
+      enabled.push(field.dataset.accountCloudEnabled);
+    }
   });
-  return {
-    tokens: {
-      genshin: tokens.genshin || "",
-      zzz: tokens.zzz || "",
-    },
-  };
+  return { enabled };
 }
 
 function timestampToLocalInput(value) {
@@ -3117,7 +3131,7 @@ function emptyAccount(name) {
 }
 
 function emptyAccountCloudGames() {
-  return { tokens: { genshin: "", zzz: "" } };
+  return { enabled: [] };
 }
 
 function nextAccountName() {
@@ -4527,6 +4541,9 @@ function bindEvents() {
       });
   bindShopEvents();
   document.addEventListener("change", (event) => {
+    if (event.target?.matches?.("[data-account-cloud-game]")) {
+      syncAccountCloudBadge(event.target.closest(".account-row"));
+    }
     if (event.target?.matches?.("[data-autosave]")) {
       scheduleAutoSave();
     }
@@ -4534,7 +4551,7 @@ function bindEvents() {
   document.addEventListener("input", (event) => {
     if (
         event.target?.matches?.(
-            'input[type="time"][data-autosave], input[type="datetime-local"][data-autosave], input[type="number"][data-autosave], input[type="text"][data-autosave], select[data-autosave], [data-account-cloud-token][data-autosave]',
+            'input[type="time"][data-autosave], input[type="datetime-local"][data-autosave], input[type="number"][data-autosave], input[type="text"][data-autosave], select[data-autosave]',
         )
     ) {
       scheduleAutoSave();

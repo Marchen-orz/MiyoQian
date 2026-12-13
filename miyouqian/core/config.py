@@ -93,8 +93,20 @@ def load_config(path: str | pathlib.Path) -> dict[str, Any]:
     if not isinstance(loaded, dict):
         raise ValueError(f"配置文件格式错误: {config_path}")
     config = merge_dict(copy.deepcopy(DEFAULT_CONFIG), loaded)
+    raw_accounts = config.get("accounts")
+    if isinstance(raw_accounts, dict):
+        raw_accounts = [raw_accounts]
+    legacy_missing_cloud_enabled = {
+        index
+        for index, acc in enumerate(raw_accounts if isinstance(raw_accounts, list) else [])
+        if isinstance(acc, dict) and not (isinstance(acc.get("cloud_games"), dict) and "enabled" in acc["cloud_games"])
+    }
     normalize_config(config)
-    merge_credentials(config, load_credentials(config_path, config))
+    merge_credentials(
+        config,
+        load_credentials(config_path, config),
+        legacy_missing_cloud_enabled=legacy_missing_cloud_enabled,
+    )
     normalize_config(config)
     bind_shop_plan_accounts(config)
     return config
@@ -150,6 +162,22 @@ def normalize_config(config: dict[str, Any]) -> None:
         if account["region"] == REGION_OS and not account["stuid"] and account.get("cookie"):
             # 国际服只有 cookie 一项凭证，UID 直接从里面取，手改凭证文件时也不用另填
             account["stuid"] = guess_uid(str(account["cookie"]))
+        raw_cloud = account.get("cloud_games")
+        if not isinstance(raw_cloud, dict):
+            raw_cloud = {}
+        raw_enabled = raw_cloud.get("enabled")
+        account["cloud_games"] = {
+            "enabled": (
+                normalize_cloud_game_enabled(raw_enabled)
+                if account["region"] == REGION_CN and isinstance(raw_enabled, (list, str))
+                else []
+            ),
+            "tokens": (
+                normalize_cloud_game_tokens(raw_cloud.get("tokens"))
+                if account["region"] == REGION_CN
+                else normalize_cloud_game_tokens({})
+            ),
+        }
     normalize_device(config)
     captcha = config.setdefault("captcha", {})
     captcha["channels"] = normalize_captcha_channels(captcha)
@@ -648,13 +676,18 @@ def save_credentials(path: pathlib.Path, config: dict[str, Any]) -> None:
         yaml.safe_dump(credentials, file, allow_unicode=True, sort_keys=False)
 
 
-def merge_credentials(config: dict[str, Any], credentials: dict[str, Any]) -> None:
+def merge_credentials(
+    config: dict[str, Any],
+    credentials: dict[str, Any],
+    legacy_missing_cloud_enabled: set[int] | None = None,
+) -> None:
     if not config.get("accounts") and credentials.get("accounts"):
         config["accounts"] = [
             {"name": str(account.get("name") or "")}
             for account in credentials.get("accounts", [])
             if isinstance(account, dict)
         ]
+        legacy_missing_cloud_enabled = set(range(len(config["accounts"])))
     credential_list = [
         account
         for account in credentials.get("accounts", [])
@@ -674,7 +707,8 @@ def merge_credentials(config: dict[str, Any], credentials: dict[str, Any]) -> No
                 account[field] = str(saved.get(field) or "")
             else:
                 account.setdefault(field, "")
-        merge_account_cloud_game_credentials(account, saved)
+        migrate_enabled = bool(legacy_missing_cloud_enabled and index in legacy_missing_cloud_enabled)
+        merge_account_cloud_game_credentials(account, saved, migrate_enabled=migrate_enabled)
 
 
 def strip_credentials(config: dict[str, Any]) -> dict[str, Any]:
@@ -682,20 +716,58 @@ def strip_credentials(config: dict[str, Any]) -> dict[str, Any]:
     for account in public_config.get("accounts", []):
         for field in SENSITIVE_ACCOUNT_FIELDS:
             account.pop(field, None)
-        account.pop("cloud_games", None)
+        if account_region(account) == REGION_OS:
+            account.pop("cloud_games", None)
+        else:
+            raw_cloud = account.get("cloud_games")
+            raw_enabled = raw_cloud.get("enabled") if isinstance(raw_cloud, dict) else []
+            account["cloud_games"] = {
+                "enabled": normalize_cloud_game_enabled(raw_enabled) if isinstance(raw_enabled, (list, str)) else []
+            }
     return public_config
 
 
-def merge_account_cloud_game_credentials(account: dict[str, Any], saved: dict[str, Any] | None) -> None:
+def merge_account_cloud_game_credentials(
+    account: dict[str, Any],
+    saved: dict[str, Any] | None,
+    *,
+    migrate_enabled: bool = False,
+) -> None:
     if saved and isinstance(saved.get("cloud_games"), dict):
         saved_tokens = normalize_cloud_game_tokens((saved.get("cloud_games") or {}).get("tokens", {}))
     else:
-        saved_tokens = {}
+        saved_tokens = normalize_cloud_game_tokens({})
     cloud_games = account.setdefault("cloud_games", {})
     if not isinstance(cloud_games, dict):
         cloud_games = {}
         account["cloud_games"] = cloud_games
     cloud_games["tokens"] = saved_tokens
+    if migrate_enabled and account_region(account) == REGION_CN and not cloud_games.get("enabled"):
+        cloud_games["enabled"] = [key for key in SUPPORTED_CLOUD_GAME_KEYS if saved_tokens.get(key, "").strip()]
+
+
+def preserve_account_cloud_tokens(old_config: dict[str, Any], new_config: dict[str, Any]) -> None:
+    """云游戏 token 完全由服务端通过米游社 stoken 自动换取并缓存；
+    页面保存配置时只提交勾选项，服务端按国服 stuid 保留已有缓存，避免被覆盖清空。"""
+    old_accounts = old_config.get("accounts") or []
+    for account in new_config.get("accounts") or []:
+        if not isinstance(account, dict):
+            continue
+        cloud_games = account.setdefault("cloud_games", {})
+        if not isinstance(cloud_games, dict):
+            cloud_games = {}
+            account["cloud_games"] = cloud_games
+        if account_region(account) != REGION_CN:
+            cloud_games["tokens"] = normalize_cloud_game_tokens({})
+            continue
+        uid = str(account.get("stuid") or "").strip()
+        old_index = find_account_index_by_stuid(old_accounts, uid) if uid else None
+        if old_index is None:
+            cloud_games["tokens"] = normalize_cloud_game_tokens({})
+            continue
+        old_cloud = old_accounts[old_index].get("cloud_games")
+        old_tokens = old_cloud.get("tokens") if isinstance(old_cloud, dict) else {}
+        cloud_games["tokens"] = normalize_cloud_game_tokens(old_tokens)
 
 
 def credentials_path(config_path: str | pathlib.Path, config: dict[str, Any]) -> pathlib.Path:

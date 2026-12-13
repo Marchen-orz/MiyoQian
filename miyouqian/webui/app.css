@@ -1912,47 +1912,6 @@ a.star-modal-cta svg {
   font-size: 12px;
 }
 
-.cloud-token-list {
-  display: grid;
-  gap: 8px;
-}
-
-.cloud-token-row {
-  display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
-  gap: 10px;
-  align-items: center;
-}
-
-.cloud-token-row input {
-  min-height: 34px;
-  font-size: 13px;
-}
-
-.cloud-token-row span {
-  color: var(--text);
-  font-size: 13px;
-}
-
-.cloud-token-row.disabled span {
-  color: var(--muted);
-}
-
-.cloud-token-row.disabled input {
-  border-style: dashed;
-  color: var(--muted);
-  background: #f7fafc;
-  cursor: help;
-}
-
-.account-cloud.is-disabled .cloud-token-list {
-  opacity: 0.48;
-}
-
-.account-cloud.is-disabled input {
-  cursor: not-allowed;
-}
-
 .icon-only {
   width: 42px;
   padding: 0;
@@ -2755,10 +2714,6 @@ a.star-modal-cta svg {
 
   .acc-actions {
     flex-wrap: wrap;
-  }
-
-  .cloud-token-row {
-    grid-template-columns: 1fr;
   }
 
   .side-column {
