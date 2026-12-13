@@ -1560,6 +1560,29 @@ function revealAccount(index) {
   else if (below > 0) list.scrollTop += below;
 }
 
+const accountBalances = new Map();
+let balanceTasksRunning = false;
+
+function refreshAccountBalances() {
+  accountBalances.clear();
+  loadAccountBalances();
+}
+
+function loadAccountBalances() {
+  document.querySelectorAll("[data-balance-uid]").forEach(async (label) => {
+    const uid = label.dataset.balanceUid;
+    if (!accountBalances.has(uid)) {
+      const request = api(`/api/account/points?uid=${encodeURIComponent(uid)}`)
+        .then(shopBalance)
+        .catch(() => null);
+      accountBalances.set(uid, request);
+    }
+    const request = accountBalances.get(uid);
+    const balance = await request;
+    if (accountBalances.get(uid) === request) label.textContent = `米游币 ${balance ?? "—"}`;
+  });
+}
+
 function renderAccounts() {
   const accounts = config.accounts || [];
   const cards = accounts
@@ -1691,6 +1714,7 @@ function renderAccounts() {
   updateTaskDependencyState();
   document.querySelectorAll(".acc-avatar.is-remote").forEach(bindAvatarFallback);
   loadAccountAvatars();
+  loadAccountBalances();
 }
 
 // 米游社头像加载失败（被拦、链接失效）就退回默认头像，下次重绘也不再用这个地址
@@ -1755,6 +1779,7 @@ function forgetAccountAvatar(account) {
   if (!key) return;
   delete accountAvatars[key];
   avatarRequested.delete(key);
+  accountBalances.delete(key);
 }
 
 // 服务器只能在还没登录时选；登录之后凭证属于哪一边就固定了
@@ -1799,8 +1824,11 @@ function accountCard(account, index) {
     ? "点「粘贴 Cookie」填入 HoYoLAB 的 cookie"
     : "点「登录方式」扫码或验证码登录";
   // 编辑态还没有登录按钮，只留名字长度提示；登录引导等保存后再出现
+  const balanceChip = loggedIn && !overseas
+    ? `<span class="acc-chip" data-balance-uid="${escapeAttr(account.stuid)}">米游币 …</span>`
+    : "";
   const meta = loggedIn
-    ? `<span class="acc-uid">UID ${escapeHtml(account.stuid)}</span>${cloudChip}`
+    ? `<span class="acc-uid">UID ${escapeHtml(account.stuid)}</span>${balanceChip}${cloudChip}`
     : editing
       ? ""
       : `<span>还没有登录，${loginHint}</span>`;
@@ -2156,6 +2184,11 @@ async function refreshStatus() {
   const scheduler = status.scheduler || {};
   const exchangeScheduler = status.exchange_scheduler || {};
   const shopExchange = status.shop_exchange || null;
+  const tasksRunning = Boolean(scheduler.running || exchangeScheduler.running_count);
+  if (balanceTasksRunning && !tasksRunning) {
+    refreshAccountBalances();
+  }
+  balanceTasksRunning = tasksRunning;
   const login = status.login || {};
   const logs = status.logs || [];
   const accounts = config?.accounts || [];
@@ -4508,6 +4541,7 @@ function bindEvents() {
     }
   });
   $("refreshBtn").addEventListener("click", () => {
+    refreshAccountBalances();
     Promise.all([loadConfig(), refreshStatus()]).catch((error) =>
         showToast(error.message),
     );
@@ -4622,6 +4656,11 @@ function showAuthPage(passwordSet) {
 }
 
 function startApp() {
+  // 首次渲染和重新登录后都按当前账号查询，浏览器后退恢复页面时也更新一次。
+  accountBalances.clear();
+  window.onpageshow = (event) => {
+    if (event.persisted) refreshAccountBalances();
+  };
   initSelectArrows()
   injectArrowSymbol()
   loadConfig()

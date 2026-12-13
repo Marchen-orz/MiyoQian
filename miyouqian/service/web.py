@@ -567,6 +567,21 @@ class WebApp:
         self.log(f"已重新生成虚拟设备: {view['name']}", "device")
         return {"device": view}
 
+    def account_points(self, uid: str) -> dict[str, Any]:
+        with self.lock:
+            index = find_account_index_by_stuid(self.config.get("accounts") or [], uid)
+            if index is None:
+                raise ValueError("未找到国服账号")
+            config = copy.deepcopy(self.config)
+        account = config["accounts"][index]
+        cookie_before = str(account.get("cookie") or "")
+        if not cookie_before.strip():
+            raise ValueError("账号未登录")
+        with ApiClient(timeout=8.0) as client:
+            points = ShopExchange(client, config, account).points()
+        self._keep_refreshed_cookie(account, cookie_before)
+        return {"points": points}
+
     def shop_account_meta(self, account_index: int, game_biz: str = "") -> dict[str, Any]:
         account = self._account_by_index(account_index)
         cookie_before = str(account.get("cookie") or "")
@@ -1747,6 +1762,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/status":
                 self.send_json(self.app.status())
+                return
+            if path == "/api/account/points":
+                self.send_json(self.app.account_points(first_query(query, "uid", "")))
                 return
             if path == "/api/account/avatars":
                 uids = [uid.strip() for uid in first_query(query, "uids").split(",")]
