@@ -31,7 +31,8 @@ GITHUB_API_COMMIT_URL = f"https://api.github.com/repos/{GITHUB_REPO}/commits/{GI
 GITHUB_ARCHIVE_URL = f"https://github.com/{GITHUB_REPO}/archive/refs/heads/{GITHUB_BRANCH}.zip"
 
 GHCR_REGISTRY = "ghcr.io"
-GHCR_IMAGE_PATH = f"{GITHUB_OWNER.lower()}/{GITHUB_REPO_NAME.lower()}"
+# GHCR 镜像包名固定为 miyouqian（与 GitHub 仓库名 MiyoQian 拼写不同）
+GHCR_IMAGE_PATH = f"{GITHUB_OWNER.lower()}/miyouqian"
 GHCR_DEFAULT_IMAGE = f"{GHCR_REGISTRY}/{GHCR_IMAGE_PATH}:latest"
 DEFAULT_GHCR_MIRROR = "ghcr.nju.edu.cn"
 
@@ -597,7 +598,9 @@ def build_recreate_payload(inspected: dict[str, Any], new_image: str) -> tuple[d
         create_body["Env"] = [
             item
             for item in create_body["Env"]
-            if not str(item).startswith(("MIYOUQIAN_BUILD_COMMIT=", "MIYOUQIAN_BUILD_DATE=", "MIYOUQIAN_IN_DOCKER="))
+            if not str(item).startswith(
+                ("MIYOUQIAN_BUILD_COMMIT=", "MIYOUQIAN_BUILD_DATE=", "MIYOUQIAN_BUILD_TIME=", "MIYOUQIAN_IN_DOCKER=")
+            )
         ]
 
     # 仅保留用户显式设置的自定义 Hostname；默认等于旧短容器 ID 的交由 Docker 重新生成
@@ -744,7 +747,9 @@ def get_local_version(
 
     if mode == "docker":
         info["commit"] = str(os.environ.get("MIYOUQIAN_BUILD_COMMIT") or "").strip().lower()
-        info["commit_time"] = str(os.environ.get("MIYOUQIAN_BUILD_TIME") or "").strip()
+        info["commit_time"] = str(
+            os.environ.get("MIYOUQIAN_BUILD_DATE") or os.environ.get("MIYOUQIAN_BUILD_TIME") or ""
+        ).strip()
         info["image"] = GHCR_DEFAULT_IMAGE
 
         client = DockerSocketClient(socket_path=socket_path)
@@ -761,14 +766,15 @@ def get_local_version(
                     cfg_image = str((inspected.get("Config") or {}).get("Image") or "").strip()
                     if cfg_image:
                         info["image"] = cfg_image
-                    if not info["commit"]:
+                    if not info["commit"] or not info["commit_time"]:
                         img_id = str(inspected.get("Image") or "")
                         if img_id:
                             img_info = client.inspect_image(img_id)
                             labels = ((img_info.get("Config") or {}).get("Labels") or {}) if isinstance(img_info, dict) else {}
-                            rev = str(labels.get("org.opencontainers.image.revision") or "").strip().lower()
-                            if rev:
-                                info["commit"] = rev
+                            if not info["commit"]:
+                                rev = str(labels.get("org.opencontainers.image.revision") or "").strip().lower()
+                                if rev:
+                                    info["commit"] = rev
                             if not info["commit_time"]:
                                 info["commit_time"] = str(
                                     labels.get("org.opencontainers.image.created") or img_info.get("Created") or ""
