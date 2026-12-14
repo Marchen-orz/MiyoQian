@@ -24,6 +24,9 @@ const shopDetailCache = new Map();
 // 桌面一屏布局下每页数量由列表高度决定（见 renderShopGoods），其余布局用默认值。
 const SHOP_PAGE_SIZE = 4;
 let shopPageSize = SHOP_PAGE_SIZE;
+let shopFittedList = null;
+let shopFittedHeight = 0;
+let shopFittedSize = 0;
 
 function shopNow() { return Date.now() / 1000 + shopServerOffset; }
 function shopPlans() { return config?.shop_exchange?.plans || []; }
@@ -190,21 +193,43 @@ function renderShopGoods() {
   const filtered = getFilteredGoods();
   const fitting = shopOneScreen();
   let size = shopPageSize;
-  // 先按当前数量渲染并量出真实卡片高度，再按高度重算数量；翻页位置按第一张可见商品换算。
-  for (let pass = 0; pass < 3; pass++) {
-    shopCurrentPage = Math.max(1, Math.min(shopCurrentPage, Math.ceil(filtered.length / size) || 1));
-    const start = (shopCurrentPage - 1) * size;
+  if (!fitting) {
+    if (size !== SHOP_PAGE_SIZE) {
+      const prevStart = (Math.max(1, shopCurrentPage) - 1) * size;
+      shopCurrentPage = Math.floor(prevStart / SHOP_PAGE_SIZE) + 1;
+      size = SHOP_PAGE_SIZE;
+    }
+    shopFittedList = null;
+    shopFittedHeight = 0;
+    shopFittedSize = 0;
+  }
+  const renderSlice = (pageSize) => {
+    shopCurrentPage = Math.max(1, Math.min(shopCurrentPage, Math.ceil(filtered.length / pageSize) || 1));
+    const start = (shopCurrentPage - 1) * pageSize;
     list.classList.remove("is-full");
-    list.innerHTML = filtered.length ? filtered.slice(start, start + size).map((g) => shopGoodCard(g, shopGoods.indexOf(g))).join("") :
+    list.innerHTML = filtered.length ? filtered.slice(start, start + pageSize).map((g) => shopGoodCard(g, shopGoods.indexOf(g))).join("") :
       `<div class="empty-state shop-empty"><strong>暂无商品数据</strong><span>${shopFilterStatus ? "当前筛选条件下没有商品。" : "点击刷新商品后，会显示兑换时间、库存、价格和图片。"}</span></div>`;
-    const fit = fitting ? shopFitGoods(list) : 0;
-    if (!fit || fit === size) break;
-    shopCurrentPage = Math.floor(start / fit) + 1;
-    size = fit;
+    return start;
+  };
+  const start = renderSlice(size);
+  // 仅在首次渲染或列表可视高度变化时按高度计算每页数量；翻页时保持每页数量不变，避免不同页卡片高度差异导致页码跳变或卡死。
+  const height = list.clientHeight;
+  if (fitting && filtered.length && height && (list !== shopFittedList || height !== shopFittedHeight || size !== shopFittedSize)) {
+    const fit = shopFitGoods(list);
+    if (fit) {
+      if (fit !== size) {
+        shopCurrentPage = Math.floor(start / fit) + 1;
+        size = fit;
+        renderSlice(size);
+      }
+      shopFittedList = list;
+      shopFittedHeight = height;
+      shopFittedSize = size;
+    }
   }
   shopPageSize = size;
-  // 恰好排满一页时，不足一张的余量由卡片均分撑满；最后一页或商品很少时保持原高度。
-  list.classList.toggle("is-full", fitting && list.querySelectorAll(".shop-good").length === size);
+  // 恰好排满一页且内容未超出可视高度时，不足一张的余量由卡片均分撑满；最后一页、商品很少或有换行超高的卡片时保持原高度。
+  list.classList.toggle("is-full", fitting && list.querySelectorAll(".shop-good").length === size && (size === 1 || !(list.scrollHeight > list.clientHeight)));
   renderShopPagination();
 }
 function shopOneScreen() { return Boolean(globalThis.matchMedia?.("(min-width: 861px) and (min-height: 560px)").matches); }
@@ -725,7 +750,15 @@ function bindShopEvents() {
     let frame = 0;
     new ResizeObserver(() => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => { if (shopOneScreen() && !shopGoodsLoading && $("shopGoods").clientHeight) renderShopGoods(); });
+      frame = requestAnimationFrame(() => {
+        const list = $("shopGoods");
+        if (!list || shopGoodsLoading) return;
+        if (shopOneScreen()) {
+          if (list.clientHeight && list.clientHeight !== shopFittedHeight) renderShopGoods();
+        } else if (shopFittedHeight || shopPageSize !== SHOP_PAGE_SIZE) {
+          renderShopGoods();
+        }
+      });
     }).observe($("shopGoods"));
   }
   on("shopRefreshBtn", "click", () => loadShopGoods().catch(shopError));

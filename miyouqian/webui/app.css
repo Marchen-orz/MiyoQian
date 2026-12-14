@@ -2582,6 +2582,24 @@ a.star-modal-cta svg {
     grid-auto-rows: 1fr;
   }
 
+  /* 一屏布局下分页栏固定单行，避免翻页出现双省略号时折行压缩列表高度 */
+  .shop-view .shop-pagination {
+    flex-wrap: nowrap;
+    justify-content: safe center;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .shop-view .shop-pagination::-webkit-scrollbar {
+    display: none;
+  }
+
+  .shop-view .shop-pagination .page-btn,
+  .shop-view .shop-pagination .page-info {
+    flex: none;
+    white-space: nowrap;
+  }
+
   /* 只有一页时分页栏也占位（隐藏），列表高度不随页数变化 */
   .shop-view .shop-pagination.is-single {
     display: flex;
