@@ -102,9 +102,7 @@ class BbsTasks:
         if smart:
             plan = pending_missions(state, len(sign_forums))
             skipped.extend(name for key, name in TASK_NAMES.items() if key not in plan)
-            summary = "、".join(f"{TASK_NAMES[k]} × {n}" for k, n in plan.items())
             empty_hint = "今日米游币已达上限，无需执行任务" if can_get <= 0 else "没有待执行的已支持任务"
-            self._add(messages, f"智能模式：{summary or empty_hint}")
             if plan and not sign_forums:
                 failed.append("未选择有效版块")
                 self._add(messages, "未选择有效版块，请在米游币任务中选择版块")
@@ -129,9 +127,13 @@ class BbsTasks:
         if not plan and (smart or can_get == 0):
             if not smart:
                 self._add(messages, f"今日任务已完成，今日已得 {received}，当前总计 {total}")
+            elif not failed:
+                self._add(messages, f"智能模式：{empty_hint}")
             self._add(messages, f"米游币任务汇总：成功 0，失败 {len(failed)}，跳过 {len(skipped)}，今日总共可获得 {possible_today}，实际已获得 {received}，本次新增 0")
             return messages
         if "checkin" in plan:
+            if smart:
+                self._add(messages, "智能模式本次执行任务：社区签到")
             result = self._community_sign(sign_forums, plan["checkin"]) if smart else self._community_sign(sign_forums)
             messages.extend(result["messages"])
             success.extend(result["success"])
@@ -153,7 +155,11 @@ class BbsTasks:
                         elif key in refreshed:
                             plan[key] = refreshed[key]
                     if not any(plan.get(key, 0) > 0 for key in ("read", "like", "share")):
-                        self._add(messages, "智能模式：社区签到后今日米游币已达上限，跳过看帖/点赞/分享")
+                        remaining_points = parse_optional_int(state.get("can_get_points"))
+                        if remaining_points is not None and remaining_points <= 0:
+                            self._add(messages, "智能模式：社区签到后今日米游币已达上限，跳过看帖/点赞/分享")
+                        else:
+                            self._add(messages, "智能模式：社区签到后无剩余看帖/点赞/分享任务，已跳过")
         interactions = {"read": self._read, "like": self._like, "share": self._share}
         post_count = max(plan.get(key, 0) for key in interactions)
         if post_count:
@@ -164,6 +170,14 @@ class BbsTasks:
                 self._add(messages, f"帖子列表请求异常: {exc}")
                 posts = []
             if posts:
+                if smart:
+                    summary = "、".join(
+                        f"{TASK_NAMES[flag]} × {min(plan[flag], len(posts))}"
+                        for flag in interactions
+                        if plan.get(flag, 0) > 0
+                    )
+                    if summary:
+                        self._add(messages, f"智能模式本次执行任务：{summary}")
                 for flag, action in interactions.items():
                     limit = plan.get(flag, 0)
                     if limit:
