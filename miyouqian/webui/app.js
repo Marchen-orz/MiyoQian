@@ -131,7 +131,7 @@ let starPromptShownThisVisit = false;
 let starPromptStatusInitialized = false;
 let lastSchedulerRunning = false;
 let lastSchedulerRunAt = "";
-const LOG_PANEL_GAP = 24;        // 日志栏贴着窗口底部时留的边距
+const LOG_PANEL_GAP = 16;        // 日志栏贴着窗口底部时留的边距（与桌面端 .shell 上下边距对齐）
 const LOG_PANEL_TOP = 16;        // 同 CSS 里 .side-column 的 sticky top
 let logFitQueued = false;
 const DEFAULT_AVATAR = "/assets/paimon-avatar-192.webp";
@@ -3456,22 +3456,11 @@ function initPanelState() {
   });
 }
 
-const DESKTOP_ONE_SCREEN_MEDIA = "(min-width: 861px) and (min-height: 560px)";
-
-function isDesktopOneScreen() {
-  if (typeof window === "undefined") return false;
-  if (typeof window.matchMedia === "function") {
-    return window.matchMedia(DESKTOP_ONE_SCREEN_MEDIA).matches;
-  }
-  return window.innerWidth > 860 && window.innerHeight >= 560;
-}
-
-// 日志栏：桌面一屏模式下由 CSS flex 自动撑满视窗剩余高度；
-// 宽而矮的窗口退回整页滚动时，仍按可视区顶部补满底部高度（窄屏不处理）
+// 日志栏：页面滚动时贴在可视区右侧，高度实时补满到窗口底部（窄屏不处理）
 function fitLogPanel() {
   const side = document.querySelector(".side-column");
   if (!side) return;
-  if (window.innerWidth <= 860 || side.offsetParent === null || isDesktopOneScreen()) {
+  if (window.innerWidth <= 860 || side.offsetParent === null) {
     side.classList.remove("is-fitted");
     side.style.removeProperty("height");
     return;
@@ -3860,6 +3849,7 @@ function updateReminderBanner() {
   const dismissedCommit = readDismissedUpdateCommit();
   const shouldShow = hasUpdate && (!remoteCommit || dismissedCommit !== remoteCommit);
   banner.classList.toggle("is-hidden", !shouldShow);
+  scheduleLogFit();
   if (!shouldShow) return;
 
   const titleEl = $("updateBannerTitle");
@@ -4473,6 +4463,7 @@ function dismissUpdateBanner() {
   if (banner) {
     banner.classList.add("is-hidden");
   }
+  scheduleLogFit();
 }
 
 function bindUpdateEvents() {

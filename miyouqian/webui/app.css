@@ -28,6 +28,16 @@
   box-sizing: border-box;
 }
 
+html {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
+}
+
 body {
   margin: 0;
   overflow-x: hidden;
@@ -35,6 +45,8 @@ body {
   color: var(--text);
   font-family: Inter, "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
   line-height: 1.5;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 .select-wrapper {
   position: relative;
@@ -2314,6 +2326,25 @@ a.star-modal-cta svg {
   font-size: 13px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(220, 236, 255, 0.28) transparent;
+}
+
+.logs::-webkit-scrollbar {
+  width: 6px;
+}
+
+.logs::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.logs::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(220, 236, 255, 0.24);
+}
+
+.logs::-webkit-scrollbar-thumb:hover {
+  background: rgba(220, 236, 255, 0.42);
 }
 
 .log-panel {
@@ -2681,32 +2712,31 @@ a.star-modal-cta svg {
   text-align: center;
 }
 
-/* 桌面端签到页与兑换页统一一屏布局：无整页滚动条，左右两栏在视窗内各自独立滑动。
-   窗口太窄或太矮时退回自然排版，由整页滚动 */
+/* 桌面端：签到页保持整页自然滚动（隐藏整页右侧滚动条，向下滚时顶栏自然上滑隐藏，
+   右侧日志栏自动吸顶撑满视窗，左侧不套多重滚动条）；兑换页保持一屏独立滚动。
+   两边统一顶栏上下间距，切换时零跳动 */
 @media (min-width: 861px) and (min-height: 560px) {
-  body {
-    overflow: hidden;
-  }
-
   .shell {
-    display: flex;
-    flex-direction: column;
-    height: 100vh;
-    height: 100dvh;
-    min-height: 0;
     padding: 16px 0;
-  }
-
-  .shell .topbar,
-  .shell .update-banner {
-    flex: none;
   }
 
   .shell .topbar {
     margin-bottom: 12px;
   }
 
-  .view-panel[data-view-panel="dashboard"]:not(.is-hidden),
+  .shell:has(.shop-view:not(.is-hidden)) {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+  }
+
+  .shell:has(.shop-view:not(.is-hidden)) .topbar,
+  .shell:has(.shop-view:not(.is-hidden)) .update-banner {
+    flex: none;
+  }
+
   .shop-view:not(.is-hidden) {
     display: flex;
     flex: 1;
@@ -2714,90 +2744,8 @@ a.star-modal-cta svg {
     min-height: 0;
   }
 
-  .view-panel[data-view-panel="dashboard"] .status-grid,
   .shop-view .shop-status {
     flex: none;
-  }
-
-  .view-panel[data-view-panel="dashboard"] .app-layout {
-    flex: 1;
-    min-height: 0;
-    grid-template-rows: minmax(0, 1fr);
-    align-items: stretch;
-  }
-
-  .view-panel[data-view-panel="dashboard"] .config-column {
-    align-content: start;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding-right: 4px;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(98, 115, 137, 0.32) transparent;
-  }
-
-  .view-panel[data-view-panel="dashboard"] .config-column::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  .view-panel[data-view-panel="dashboard"] .config-column::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  .view-panel[data-view-panel="dashboard"] .config-column::-webkit-scrollbar-thumb {
-    border-radius: 999px;
-    background: rgba(98, 115, 137, 0.28);
-  }
-
-  .view-panel[data-view-panel="dashboard"] .config-column::-webkit-scrollbar-thumb:hover {
-    background: rgba(98, 115, 137, 0.45);
-  }
-
-  .view-panel[data-view-panel="dashboard"] .side-column {
-    position: static;
-    display: flex;
-    flex-direction: column;
-    align-self: stretch;
-    min-height: 0;
-    height: auto;
-  }
-
-  .view-panel[data-view-panel="dashboard"] .log-panel {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-height: 0;
-  }
-
-  .view-panel[data-view-panel="dashboard"] .log-panel .panel-head {
-    flex: none;
-  }
-
-  .view-panel[data-view-panel="dashboard"] .logs {
-    flex: 1;
-    height: auto;
-    min-height: 0;
-    max-height: none;
-    overscroll-behavior: contain;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(220, 236, 255, 0.28) transparent;
-  }
-
-  .view-panel[data-view-panel="dashboard"] .logs::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  .view-panel[data-view-panel="dashboard"] .logs::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  .view-panel[data-view-panel="dashboard"] .logs::-webkit-scrollbar-thumb {
-    border-radius: 999px;
-    background: rgba(220, 236, 255, 0.24);
-  }
-
-  .view-panel[data-view-panel="dashboard"] .logs::-webkit-scrollbar-thumb:hover {
-    background: rgba(220, 236, 255, 0.42);
   }
 
   .shop-view .shop-layout {
