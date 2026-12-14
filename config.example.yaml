@@ -104,6 +104,12 @@ push:
       enable: false
       token: ""
       topic: ""
+    # Server酱（SC3 / Max）：SendKey 形如 sctp1234tXXXX（SC3）或 scx-1234-XXXX（Max）
+    # SC3 开启迁移到 Server酱 Max 后，原有 sctp SendKey 无需修改即可继续使用
+    - provider: serverchan
+      enable: false
+      sendkey: ""
+      uid: ""               # 可留空，自动从 SendKey 解析
     # QQ 开放平台官方机器人，和 provider: qq（OneBot）无关
     # user_openid / group_openid 可以手填，也可以在 Web 控制台点「绑定」按钮自动获取并保存
     - provider: qqbot

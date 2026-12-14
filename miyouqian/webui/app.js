@@ -21,7 +21,7 @@ const cloudGameOptions = [
 
 const pushChannelOptions = [
   ["pushplus", "pushplus"],
-  ["serverchan", "Server酱³"],
+  ["serverchan", "Server酱（SC3 / Max）"],
   ["telegram", "Telegram"],
   ["dingrobot", "钉钉机器人"],
   ["feishubot", "飞书机器人"],
@@ -947,7 +947,7 @@ function pushChannelFields(provider, channel) {
       field("topic", "群组编码")
     ],
     serverchan: [
-      field("sendkey", "SendKey", "password"),
+      field("sendkey", "SendKey（sctp… 或 scx-…）", "password"),
       field("uid", "UID（可留空，自动从 SendKey 解析）"),
     ],
     qq: [

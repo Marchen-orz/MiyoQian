@@ -1084,14 +1084,17 @@ push:
       topic: ""
 ```
 
-### Server酱³
+### Server酱（SC3 / Max）
 
-注意：**Server酱³ 与 Server酱Turbo 是两套用户体系，SendKey 不通用**。本项目接的是 Server酱³（[sc3.ft07.com](https://sc3.ft07.com/)）。
+注意：**Server酱³ / Server酱 Max 与 Server酱Turbo 是两套用户体系，SendKey 不通用**。本项目同时支持 Server酱³（`sctp` 前缀）和 Server酱 Max（`scx-` 前缀）：
+Server酱³ 已开启迁移到 Server酱 Max 的用户，原有 `sctp` SendKey 无需修改即可继续使用（通过 `*.push.ft07.com` 兼容入口自动接管）。
 
 需要填写：
 
-- **SendKey**：在 [SendKey 页面](https://sc3.ft07.com/sendkey) 获取，形如 `sctp1234tXXXXXXXXXXXXXXXX`
-- **UID**：**可以留空**。官方文档写明 uid 就在 SendKey 的 `sctp{uid}t` 前缀里，本项目会自动解析；只有解析不出来时才需要手填
+- **SendKey**：
+  - Server酱³：在 [SendKey 页面](https://sc3.ft07.com/sendkey) 获取，形如 `sctp1234tXXXXXXXXXXXXXXXX`
+  - Server酱 Max：在 [Max 控制台](https://max.ft07.com) 的「Key 管理」获取，形如 `scx-1234-XXXXXXXXXXXXXXXXXXXXXXXX`
+- **UID**：**可以留空**。官方文档写明 uid 就在 SendKey 前缀里（`sctp{uid}t` 或 `scx-{uid}-`），本项目会自动解析；只有解析不出来时才需要手填
 
 示例：
 
@@ -1100,13 +1103,15 @@ push:
   channels:
     - provider: serverchan
       enable: true
-      sendkey: "sctp1234tXXXXXXXXXXXXXXXX"
+      sendkey: "sctp1234tXXXXXXXXXXXXXXXX"   # 或 scx-1234-XXXXXXXXXXXXXXXXXXXXXXXX
       uid: ""
 ```
 
-推送地址为 `https://<uid>.push.ft07.com/send/<sendkey>.send`，用 `POST` + JSON 提交（`{"title": ..., "desp": ...}`，正文为 markdown，APP 内可渲染）。这样中文和换行都不需要手工 `urlencode`，也不会撞上 URL 长度限制。
+- `sctp` 开头的 SC3 SendKey 走 `https://<uid>.push.ft07.com/send/<sendkey>.send`
+- `scx-` 开头的 Max SendKey 走新版 `POST https://<uid>.max.ft07.com/v1/send`，SendKey 放在 `Authorization: Bearer` 请求头中
+- 两种都用 `POST` + JSON 提交（`{"title": ..., "desp": ...}`，正文为 markdown，APP 内可渲染），中文和换行不需要手工 `urlencode`，也不会撞上 URL 长度限制。
 
-如果 HTTP 返回 200 但 `code` 不为 `0`（例如 SendKey 失效），控制台的「推送测试」会直接把这个错误信息显示出来。
+如果发送失败（例如 SendKey 失效），控制台的「推送测试」会直接把错误信息显示出来。
 
 ### Telegram
 

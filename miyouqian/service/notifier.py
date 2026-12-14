@@ -731,37 +731,85 @@ def pushplus_payload(token: str, title: str, content: str, template: str, topic:
 
 
 SERVERCHAN_SENDKEY_RE = re.compile(r"^sctp([0-9]+)t")
+# Server酱 Max（SCMax）的 SendKey 形如 scx-<uid>-<24位base62>，严格区分大小写
+SERVERCHAN_MAX_SENDKEY_RE = re.compile(r"^scx-([0-9]+)-")
 SERVERCHAN_UID_RE = re.compile(r"[0-9]+")
 
 
-def serverchan_url(push: dict[str, Any]) -> str:
-    """拼 Server酱³ 的推送地址：``https://<uid>.push.ft07.com/send/<sendkey>.send``。
+def serverchan_is_max(sendkey: str) -> bool:
+    return bool(SERVERCHAN_MAX_SENDKEY_RE.match(sendkey))
 
-    `uid` 可以留空——官方文档写明它就在 SendKey 的 ``sctp{uid}t...`` 前缀里，
-    这里自动解析，省得用户还要去 SendKey 页面抄一遍。
-    """
+
+def serverchan_key_and_uid(push: dict[str, Any]) -> tuple[str, str]:
     sendkey = str(push.get("sendkey") or "").strip()
     if not sendkey:
         raise ValueError("请先填写 Server酱 SendKey")
     uid = str(push.get("uid") or "").strip()
     if not uid:
-        match = SERVERCHAN_SENDKEY_RE.match(sendkey)
+        match = SERVERCHAN_SENDKEY_RE.match(sendkey) or SERVERCHAN_MAX_SENDKEY_RE.match(sendkey)
         if not match:
-            raise ValueError("SendKey 形如 sctp1234tXXXX，未能解析出 uid，请在配置里手动填写 uid")
+            raise ValueError(
+                "SendKey 形如 sctp1234tXXXX（Server酱³）或 scx-1234-XXXX（Server酱 Max），"
+                "未能解析出 uid，请在配置里手动填写 uid"
+            )
         uid = match.group(1)
     # uid 会拼进主机名，只接受 ASCII 数字，避免被填成其他域名后把推送内容发出去
     if not SERVERCHAN_UID_RE.fullmatch(uid):
         raise ValueError("uid 只能是数字，请检查 Server酱 配置")
+    return sendkey, uid
+
+
+def serverchan_url(push: dict[str, Any]) -> str:
+    """拼 Server酱推送地址。
+
+    Server酱³（``sctp``）用 ``https://<uid>.push.ft07.com/send/<sendkey>.send``，
+    开启迁移到 Server酱 Max 后接管这一地址；
+    Server酱 Max（``scx-``）用新版接口 ``https://<uid>.max.ft07.com/v1/send``。
+    `uid` 可以留空——官方文档写明它就在 SendKey 的前缀里，这里自动解析，
+    省得用户还要去 SendKey 页面抄一遍。
+    """
+    sendkey, uid = serverchan_key_and_uid(push)
+    if serverchan_is_max(sendkey):
+        return f"https://{uid}.max.ft07.com/v1/send"
     return f"https://{uid}.push.ft07.com/send/{sendkey}.send"
 
 
-def serverchan_send(client: httpx.Client, push: dict[str, Any], title: str, markdown: str) -> None:
-    """POST 到 Server酱³。用 JSON 提交，中文与换行不用手工 urlencode。
+def _serverchan_error_message(response: httpx.Response) -> str:
+    try:
+        data = response.json()
+    except ValueError:
+        return ""
+    if isinstance(data, dict):
+        for field in ("error", "message"):
+            value = data.get(field)
+            if isinstance(value, str) and value:
+                return value
+    return ""
 
-    这里不走公共的 `request_json`：那个 helper 只负责 raise_for_status 且不返回响应体，
-    而 Server酱的业务错误是放在 200 响应的 `code` 字段里的，必须自己看一眼。
+
+def serverchan_send(client: httpx.Client, push: dict[str, Any], title: str, markdown: str) -> None:
+    """发送 Server酱推送。用 JSON 提交，中文与换行不用手工 urlencode。
+
+    Server酱³ 走 ``/send/<sendkey>.send`` 兼容接口，业务错误放在 200 响应的 `code` 字段里；
+    Server酱 Max 走新版 ``POST /v1/send``，SendKey 放 Authorization 请求头（不出现在 URL 里），
+    错误通过 HTTP 状态码返回。这里不走公共的 `request_json`：它不返回响应体，
+    而 Server酱³ 的成功/失败必须看响应体才能判断。
     """
     url = serverchan_url(push)
+    sendkey = str(push.get("sendkey") or "").strip()
+    if serverchan_is_max(sendkey):
+        response = client.post(
+            url,
+            headers={"Authorization": f"Bearer {sendkey}"},
+            json={"title": title, "desp": markdown},
+        )
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            detail = _serverchan_error_message(response)
+            suffix = f"（{detail}）" if detail else ""
+            raise ValueError(f"Server酱 Max 请求失败：HTTP {exc.response.status_code}{suffix}") from None
+        return
     response = client.post(url, json={"title": title, "desp": markdown})
     try:
         response.raise_for_status()

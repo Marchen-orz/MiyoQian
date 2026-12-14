@@ -372,7 +372,8 @@ def normalize_cloud_game_enabled(value: Any) -> list[str]:
 
 PUSH_CHANNEL_FIELDS: dict[str, tuple[str, ...]] = {
     "pushplus": ("token", "topic"),
-    # Server酱³（sc3.ft07.com）：SendKey 形如 sctp1234tXXXX，uid 可留空（会从 SendKey 前缀解析）
+    # Server酱（SC3 / Max）：SendKey 形如 sctp1234tXXXX（SC3）或 scx-1234-XXXX（Max），
+    # uid 可留空（会从 SendKey 前缀解析）
     "serverchan": ("sendkey", "uid"),
     "qq": ("push_url", "access_token", "send_id", "msg_type", "protocol"),
     # QQ 开放平台官方机器人：与上面的 onebot 版 qq 通道无关，
