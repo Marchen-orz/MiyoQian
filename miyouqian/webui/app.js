@@ -178,7 +178,7 @@ function showToast(message) {
   toastTimer = setTimeout(() => toast.classList.remove("show"), Math.min(15000, Math.max(2600, String(message).length * 90)));
 }
 
-async function loadConfig() {
+async function loadConfig({ checkUpdate = false } = {}) {
   config = await api("/api/config");
   config.accounts = (config.accounts || []).map((account) => ({
     ...account,
@@ -188,7 +188,12 @@ async function loadConfig() {
   renderConfig();
   loadAllPlanAddresses();
   loadDevice();
-  loadUpdateStatus({ triggerAutoCheck: true });
+  if (checkUpdate) {
+    updatePageChecked = true;
+    checkForUpdate({ silent: true });
+  } else {
+    loadUpdateStatus({ triggerAutoCheck: true });
+  }
 }
 
 function renderConfig() {
@@ -4106,8 +4111,8 @@ function renderUpdatePanel() {
   `;
 }
 
-async function checkForUpdate() {
-  if (updateBusy || updateState?.running) return;
+async function checkForUpdate({ silent = false } = {}) {
+  if (updateBusy || updateState?.running || updateState?.status === "restarting") return;
   updateBusy = "check";
   updateError = "";
   renderUpdatePanel();
@@ -4121,12 +4126,14 @@ async function checkForUpdate() {
     const remote = data.check?.remote;
     if (data.check?.has_update) {
       showToast(`发现新版本 ${remote?.short_commit || ""}（${remote?.source || ""}）`);
-    } else {
+    } else if (!silent) {
       showToast(`当前已是最新版本（${remote?.short_commit || ""}）`);
     }
   } catch (error) {
     updateError = error.message;
-    showToast(`检查更新失败：${error.message}`);
+    if (!silent) {
+      showToast(`检查更新失败：${error.message}`);
+    }
   } finally {
     updateBusy = "";
     renderUpdatePanel();
@@ -4532,6 +4539,13 @@ function scheduleStarPrompt() {
   }
 }
 
+function refreshDashboard() {
+  refreshAccountBalances();
+  return Promise.all([loadConfig({ checkUpdate: true }), refreshStatus()]).catch(
+    (error) => showToast(error.message),
+  );
+}
+
 function bindEvents() {
   bindDeviceEvents();
   bindUpdateEvents();
@@ -4558,10 +4572,7 @@ function bindEvents() {
     }
   });
   $("refreshBtn").addEventListener("click", () => {
-    refreshAccountBalances();
-    Promise.all([loadConfig(), refreshStatus()]).catch((error) =>
-        showToast(error.message),
-    );
+    refreshDashboard();
   });
   $("runBtn").addEventListener("click", () =>
       runNow().catch((error) => showToast(error.message)),
