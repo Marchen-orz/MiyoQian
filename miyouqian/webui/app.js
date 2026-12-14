@@ -3456,11 +3456,22 @@ function initPanelState() {
   });
 }
 
-// 日志栏：页面滚动时贴在可视区右侧，高度补满到窗口底部（窄屏不处理）
+const DESKTOP_ONE_SCREEN_MEDIA = "(min-width: 861px) and (min-height: 560px)";
+
+function isDesktopOneScreen() {
+  if (typeof window === "undefined") return false;
+  if (typeof window.matchMedia === "function") {
+    return window.matchMedia(DESKTOP_ONE_SCREEN_MEDIA).matches;
+  }
+  return window.innerWidth > 860 && window.innerHeight >= 560;
+}
+
+// 日志栏：桌面一屏模式下由 CSS flex 自动撑满视窗剩余高度；
+// 宽而矮的窗口退回整页滚动时，仍按可视区顶部补满底部高度（窄屏不处理）
 function fitLogPanel() {
   const side = document.querySelector(".side-column");
   if (!side) return;
-  if (window.innerWidth <= 860 || side.offsetParent === null) {
+  if (window.innerWidth <= 860 || side.offsetParent === null || isDesktopOneScreen()) {
     side.classList.remove("is-fitted");
     side.style.removeProperty("height");
     return;

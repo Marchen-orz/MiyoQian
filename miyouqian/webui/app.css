@@ -2681,10 +2681,14 @@ a.star-modal-cta svg {
   text-align: center;
 }
 
-/* 桌面端兑换页：整页恰好一屏，左右两栏等高，商品列表和计划列表在各自栏内滚动。
+/* 桌面端签到页与兑换页统一一屏布局：无整页滚动条，左右两栏在视窗内各自独立滑动。
    窗口太窄或太矮时退回自然排版，由整页滚动 */
 @media (min-width: 861px) and (min-height: 560px) {
-  .shell:has(.shop-view:not(.is-hidden)) {
+  body {
+    overflow: hidden;
+  }
+
+  .shell {
     display: flex;
     flex-direction: column;
     height: 100vh;
@@ -2693,11 +2697,16 @@ a.star-modal-cta svg {
     padding: 16px 0;
   }
 
-  .shell:has(.shop-view:not(.is-hidden)) .topbar {
+  .shell .topbar,
+  .shell .update-banner {
     flex: none;
+  }
+
+  .shell .topbar {
     margin-bottom: 12px;
   }
 
+  .view-panel[data-view-panel="dashboard"]:not(.is-hidden),
   .shop-view:not(.is-hidden) {
     display: flex;
     flex: 1;
@@ -2705,8 +2714,90 @@ a.star-modal-cta svg {
     min-height: 0;
   }
 
+  .view-panel[data-view-panel="dashboard"] .status-grid,
   .shop-view .shop-status {
     flex: none;
+  }
+
+  .view-panel[data-view-panel="dashboard"] .app-layout {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+
+  .view-panel[data-view-panel="dashboard"] .config-column {
+    align-content: start;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 4px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(98, 115, 137, 0.32) transparent;
+  }
+
+  .view-panel[data-view-panel="dashboard"] .config-column::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .view-panel[data-view-panel="dashboard"] .config-column::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .view-panel[data-view-panel="dashboard"] .config-column::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: rgba(98, 115, 137, 0.28);
+  }
+
+  .view-panel[data-view-panel="dashboard"] .config-column::-webkit-scrollbar-thumb:hover {
+    background: rgba(98, 115, 137, 0.45);
+  }
+
+  .view-panel[data-view-panel="dashboard"] .side-column {
+    position: static;
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    min-height: 0;
+    height: auto;
+  }
+
+  .view-panel[data-view-panel="dashboard"] .log-panel {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .view-panel[data-view-panel="dashboard"] .log-panel .panel-head {
+    flex: none;
+  }
+
+  .view-panel[data-view-panel="dashboard"] .logs {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(220, 236, 255, 0.28) transparent;
+  }
+
+  .view-panel[data-view-panel="dashboard"] .logs::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .view-panel[data-view-panel="dashboard"] .logs::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .view-panel[data-view-panel="dashboard"] .logs::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: rgba(220, 236, 255, 0.24);
+  }
+
+  .view-panel[data-view-panel="dashboard"] .logs::-webkit-scrollbar-thumb:hover {
+    background: rgba(220, 236, 255, 0.42);
   }
 
   .shop-view .shop-layout {
