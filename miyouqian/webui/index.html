@@ -82,11 +82,13 @@
             </a>
           </div>
         </div>
-        <div class="view-switch" role="tablist" aria-label="界面切换">
+        <div class="view-switch" role="tablist" aria-label="界面切换" data-active-view="dashboard">
           <button
             class="ghost is-active"
             data-view="dashboard"
             type="button"
+            role="tab"
+            aria-selected="true"
             title="签到控制台"
           >
             签到
@@ -95,6 +97,8 @@
             class="ghost"
             data-view="shop"
             type="button"
+            role="tab"
+            aria-selected="false"
             title="店铺商品兑换"
           >
             兑换

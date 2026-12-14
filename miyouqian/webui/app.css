@@ -18,6 +18,10 @@
   --acc-card-h: 138px;
   /* 所有多选的勾选图标共用这一个，用作 mask，颜色跟随 background / currentColor */
   --check-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+  /* 页面与分段切换动效曲线 */
+  --switch-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --view-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --view-ease-in: cubic-bezier(0.4, 0, 1, 1);
 }
 
 * {
@@ -246,7 +250,9 @@ h2 {
 }
 
 .view-switch {
-  display: inline-flex;
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(82px, 1fr));
   align-items: center;
   justify-self: center;
   gap: 0;
@@ -254,21 +260,54 @@ h2 {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: #eaf2f8;
+  isolation: isolate;
+}
+
+.view-switch::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 7px;
+  background: var(--primary);
+  box-shadow: 0 2px 8px rgba(22, 141, 245, 0.24);
+  transform: translate3d(0, 0, 0);
+  transition: transform 320ms var(--switch-ease), box-shadow 240ms ease;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.view-switch[data-active-view="shop"]::before {
+  transform: translate3d(100%, 0, 0);
 }
 
 .view-switch button {
+  position: relative;
+  z-index: 1;
   min-width: 82px;
   min-height: 36px;
   border: 0;
   border-radius: 7px;
   padding: 0 18px;
   background: transparent;
+  color: var(--text);
   font-weight: 650;
+  transition: color 220ms ease;
 }
 
-.view-switch button.is-active {
+.view-switch button:hover:not(.is-active) {
+  border-color: transparent;
+  color: var(--primary-strong);
+  background: transparent;
+}
+
+.view-switch button.is-active,
+.view-switch button.is-active:hover {
+  border-color: transparent;
   color: #fff;
-  background: var(--primary);
+  background: transparent;
 }
 
 button {
@@ -421,6 +460,147 @@ label span,
 
 .view-panel {
   display: block;
+}
+
+.view-panel.is-leaving-forward {
+  animation: view-leave-forward 130ms var(--view-ease-in) both;
+  pointer-events: none;
+}
+
+.view-panel.is-leaving-backward {
+  animation: view-leave-backward 130ms var(--view-ease-in) both;
+  pointer-events: none;
+}
+
+.view-panel.is-entering-forward {
+  animation: view-enter-forward 320ms var(--view-ease-out) both;
+}
+
+.view-panel.is-entering-backward {
+  animation: view-enter-backward 320ms var(--view-ease-out) both;
+}
+
+.view-panel.is-entering-forward > .app-layout,
+.view-panel.is-entering-forward > .shop-layout {
+  animation: view-body-lag-forward 290ms var(--view-ease-out) 30ms both;
+}
+
+.view-panel.is-entering-backward > .app-layout,
+.view-panel.is-entering-backward > .shop-layout {
+  animation: view-body-lag-backward 290ms var(--view-ease-out) 30ms both;
+}
+
+[data-view-actions].is-view-actions-leave {
+  animation: view-actions-leave 130ms var(--view-ease-in) both;
+  pointer-events: none;
+}
+
+[data-view-actions].is-view-actions-enter {
+  animation: view-actions-enter 280ms var(--view-ease-out) both;
+}
+
+@keyframes view-leave-forward {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-16px, 0, 0);
+  }
+}
+
+@keyframes view-leave-backward {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0);
+  }
+}
+
+@keyframes view-enter-forward {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes view-enter-backward {
+  from {
+    opacity: 0;
+    transform: translate3d(-20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes view-body-lag-forward {
+  from {
+    transform: translate3d(10px, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes view-body-lag-backward {
+  from {
+    transform: translate3d(-10px, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes view-actions-leave {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(8px, 0, 0);
+  }
+}
+
+@keyframes view-actions-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(-8px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-switch::before,
+  .view-switch button {
+    transition: none;
+  }
+
+  .view-panel.is-leaving-forward,
+  .view-panel.is-leaving-backward,
+  .view-panel.is-entering-forward,
+  .view-panel.is-entering-backward,
+  .view-panel.is-entering-forward > .app-layout,
+  .view-panel.is-entering-forward > .shop-layout,
+  .view-panel.is-entering-backward > .app-layout,
+  .view-panel.is-entering-backward > .shop-layout,
+  [data-view-actions].is-view-actions-leave,
+  [data-view-actions].is-view-actions-enter {
+    animation: none;
+  }
 }
 
 .config-column,

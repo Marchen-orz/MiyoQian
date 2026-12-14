@@ -3255,25 +3255,172 @@ function escapeAttr(value) {
   return escapeHtml(value);
 }
 
-function switchView(view) {
-  activeView = view || "dashboard";
+const VIEW_ORDER = ["dashboard", "shop"];
+const VIEW_LEAVE_MS = 130;
+const VIEW_ENTER_MS = 320;
+const VIEW_ANIM_CLASSES = [
+  "is-leaving-forward",
+  "is-leaving-backward",
+  "is-entering-forward",
+  "is-entering-backward",
+];
+let viewSwitchSeq = 0;
+let viewLeaveTimer = 0;
+let viewEnterTimer = 0;
+
+function prefersReducedMotion() {
+  return Boolean(
+    typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
+  );
+}
+
+function clearViewAnimClasses(panel) {
+  panel?.classList?.remove?.(...VIEW_ANIM_CLASSES);
+}
+
+function updateViewSwitchControls(targetView) {
+  document.querySelectorAll(".view-switch").forEach((switcher) => {
+    if (switcher.dataset) switcher.dataset.activeView = targetView;
+  });
   document.querySelectorAll("[data-view]").forEach((button) => {
-    button.classList.toggle("is-active", button.dataset.view === activeView);
+    const active = button.dataset.view === targetView;
+    button.classList.toggle("is-active", active);
+    button.setAttribute?.("aria-selected", active ? "true" : "false");
   });
-  document.querySelectorAll("[data-view-panel]").forEach((panel) => {
-    panel.classList.toggle("is-hidden", panel.dataset.viewPanel !== activeView);
+}
+
+function applyViewState(targetView, { direction = "", animateEnter = false } = {}) {
+  const panels = Array.from(document.querySelectorAll("[data-view-panel]"));
+  let enteredPanel = null;
+  panels.forEach((panel) => {
+    clearViewAnimClasses(panel);
+    const isTarget = panel.dataset.viewPanel === targetView;
+    panel.classList.toggle("is-hidden", !isTarget);
+    if (isTarget) enteredPanel = panel;
   });
+
   document.querySelectorAll("[data-view-actions]").forEach((actions) => {
-    actions.classList.toggle(
-      "is-hidden",
-      actions.dataset.viewActions !== activeView,
-    );
+    actions.classList.remove("is-view-actions-leave", "is-view-actions-enter");
+    const isTarget = actions.dataset.viewActions === targetView;
+    actions.classList.toggle("is-hidden", !isTarget);
+    if (isTarget && animateEnter) {
+      void actions.offsetWidth;
+      actions.classList.add("is-view-actions-enter");
+    }
   });
-  if (activeView === "shop") renderShopPlans(false);
-  if (activeView === "shop" && !shopGoods.length && !shopGoodsLoading) {
+
+  if (animateEnter && enteredPanel && direction) {
+    // 强制重排，保证快速连续切换后重新触发进场曲线动画
+    void enteredPanel.offsetWidth;
+    enteredPanel.classList.add(`is-entering-${direction}`);
+    const seq = viewSwitchSeq;
+    const finishEnter = () => {
+      if (seq !== viewSwitchSeq) return;
+      viewEnterTimer = 0;
+      clearViewAnimClasses(enteredPanel);
+      document.querySelectorAll("[data-view-actions]").forEach((actions) => {
+        actions.classList.remove("is-view-actions-enter");
+      });
+      scheduleLogFit();
+    };
+    const onAnimEnd = (event) => {
+      if (event?.target && event.target !== enteredPanel) return;
+      enteredPanel.removeEventListener?.("animationend", onAnimEnd);
+      if (viewEnterTimer) {
+        clearTimeout(viewEnterTimer);
+        viewEnterTimer = 0;
+      }
+      finishEnter();
+    };
+    enteredPanel.addEventListener?.("animationend", onAnimEnd);
+    viewEnterTimer = setTimeout(() => {
+      enteredPanel.removeEventListener?.("animationend", onAnimEnd);
+      finishEnter();
+    }, VIEW_ENTER_MS + 60);
+  }
+
+  if (targetView === "shop") renderShopPlans(false);
+  if (targetView === "shop" && !shopGoods.length && !shopGoodsLoading) {
     loadShopGoods().catch((error) => showToast(error.message));
   }
   scheduleLogFit();
+}
+
+function switchView(view, { animate = true } = {}) {
+  const targetView = view || "dashboard";
+  const prevView = activeView;
+  const panels = Array.from(document.querySelectorAll("[data-view-panel]"));
+  const currentPanel = panels.find(
+    (panel) => !panel.classList?.contains?.("is-hidden"),
+  );
+  const targetPanel = panels.find(
+    (panel) => panel.dataset.viewPanel === targetView,
+  );
+  const isSameVisible =
+    prevView === targetView &&
+    currentPanel === targetPanel &&
+    !viewLeaveTimer;
+
+  activeView = targetView;
+  updateViewSwitchControls(targetView);
+
+  if (isSameVisible && currentPanel) {
+    return;
+  }
+
+  viewSwitchSeq += 1;
+  const seq = viewSwitchSeq;
+  if (viewLeaveTimer) {
+    clearTimeout(viewLeaveTimer);
+    viewLeaveTimer = 0;
+  }
+  if (viewEnterTimer) {
+    clearTimeout(viewEnterTimer);
+    viewEnterTimer = 0;
+  }
+
+  const canAnimate =
+    animate &&
+    !prefersReducedMotion() &&
+    typeof window !== "undefined" &&
+    currentPanel &&
+    targetPanel &&
+    currentPanel !== targetPanel;
+
+  if (!canAnimate) {
+    applyViewState(targetView, { animateEnter: false });
+    return;
+  }
+
+  const fromIdx = VIEW_ORDER.indexOf(currentPanel.dataset.viewPanel);
+  const toIdx = VIEW_ORDER.indexOf(targetView);
+  const direction = toIdx >= fromIdx ? "forward" : "backward";
+
+  panels.forEach(clearViewAnimClasses);
+  void currentPanel.offsetWidth;
+  currentPanel.classList.add(`is-leaving-${direction}`);
+
+  document.querySelectorAll("[data-view-actions]").forEach((actions) => {
+    actions.classList.remove("is-view-actions-enter", "is-view-actions-leave");
+    if (
+      !actions.classList?.contains?.("is-hidden") &&
+      actions.dataset.viewActions !== targetView
+    ) {
+      actions.classList.add("is-view-actions-leave");
+    }
+  });
+
+  const completeLeave = () => {
+    if (seq !== viewSwitchSeq) return;
+    viewLeaveTimer = 0;
+    if (typeof window !== "undefined" && window.scrollY > 0) {
+      window.scrollTo?.(0, 0);
+    }
+    applyViewState(targetView, { direction, animateEnter: true });
+  };
+
+  viewLeaveTimer = setTimeout(completeLeave, VIEW_LEAVE_MS);
 }
 
 // 左侧各栏的展开状态记在浏览器里；从没记过就保持 HTML 里默认展开的前两栏
@@ -4285,7 +4432,7 @@ function waitForServerRestart() {
 }
 
 function openUpdatePanel() {
-  switchView("dashboard");
+  switchView("dashboard", { animate: false });
   const panel = document.querySelector('details.panel[data-panel="update"]');
   if (panel) {
     panel.open = true;
@@ -4592,7 +4739,7 @@ if (typeof window !== "undefined") {
   window.addEventListener("scroll", scheduleLogFit, { passive: true });
   window.addEventListener("resize", scheduleLogFit);
 }
-switchView(activeView);
+switchView(activeView, { animate: false });
 
 // ---------------------------------------------------------------------------
 // 认证流程
