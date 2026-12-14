@@ -730,44 +730,122 @@ def pushplus_payload(token: str, title: str, content: str, template: str, topic:
     return payload
 
 
+SERVERCHAN_MAX_SENDKEY_RE = re.compile(r"^scx-([0-9]+)-[A-Za-z0-9_-]+$")
 SERVERCHAN_SENDKEY_RE = re.compile(r"^sctp([0-9]+)t")
 SERVERCHAN_UID_RE = re.compile(r"[0-9]+")
+SERVERCHAN_MAX_DESP_BYTES = 32 * 1024
 
 
-def serverchan_url(push: dict[str, Any]) -> str:
-    """拼 Server酱³ 的推送地址：``https://<uid>.push.ft07.com/send/<sendkey>.send``。
+def _truncate_utf8(text: str, max_bytes: int, suffix: str = "\n\n...(内容过长已截断)") -> str:
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    suffix_bytes = suffix.encode("utf-8")
+    budget = max(0, max_bytes - len(suffix_bytes))
+    return raw[:budget].decode("utf-8", errors="ignore") + suffix
 
-    `uid` 可以留空——官方文档写明它就在 SendKey 的 ``sctp{uid}t...`` 前缀里，
-    这里自动解析，省得用户还要去 SendKey 页面抄一遍。
+
+def _serverchan_target(push: dict[str, Any]) -> tuple[str, str, str]:
+    """解析 Server酱推送目标，返回 ``(mode, url, sendkey)``。
+
+    - Server酱 Max（``scx-<uid>-<token>``，区分大小写）：走新版
+      ``POST https://<uid>.max.ft07.com/v1/send``，SendKey 放在
+      ``Authorization: Bearer`` 请求头；``<uid>`` 直接从 SendKey 解析，
+      避免老配置残留的旧版 UID 触发 ``host_mismatch``。
+    - 旧版 Server酱³（``sctp<uid>t...``）：继续走
+      ``https://<uid>.push.ft07.com/send/<sendkey>.send``，兼容已开启旧 Key 接管的老用户。
     """
     sendkey = str(push.get("sendkey") or "").strip()
     if not sendkey:
         raise ValueError("请先填写 Server酱 SendKey")
+
+    if sendkey.startswith("scx-"):
+        match = SERVERCHAN_MAX_SENDKEY_RE.fullmatch(sendkey)
+        if not match:
+            raise ValueError("Server酱 Max SendKey 格式应为 scx-<uid>-<token>（区分大小写）")
+        uid = match.group(1)
+        return "max", f"https://{uid}.max.ft07.com/v1/send", sendkey
+
+    if sendkey[:4].lower() == "scx-":
+        raise ValueError("Server酱 Max SendKey 严格区分大小写，应以小写 scx- 开头")
+
     uid = str(push.get("uid") or "").strip()
     if not uid:
         match = SERVERCHAN_SENDKEY_RE.match(sendkey)
         if not match:
-            raise ValueError("SendKey 形如 sctp1234tXXXX，未能解析出 uid，请在配置里手动填写 uid")
+            raise ValueError(
+                "SendKey 格式应为 Server酱 Max 的 scx-<uid>-<token>（或旧版 Server酱³ 的 sctp<uid>t...），"
+                "未能解析出 uid，请检查 SendKey 或手动填写 uid"
+            )
         uid = match.group(1)
     # uid 会拼进主机名，只接受 ASCII 数字，避免被填成其他域名后把推送内容发出去
     if not SERVERCHAN_UID_RE.fullmatch(uid):
         raise ValueError("uid 只能是数字，请检查 Server酱 配置")
-    return f"https://{uid}.push.ft07.com/send/{sendkey}.send"
+    return "sc3", f"https://{uid}.push.ft07.com/send/{sendkey}.send", sendkey
+
+
+def serverchan_url(push: dict[str, Any]) -> str:
+    """拼 Server酱推送地址（自动识别 Server酱 Max 与旧版 Server酱³）。"""
+    _, url, _ = _serverchan_target(push)
+    return url
+
+
+def _serverchan_http_error_detail(response: httpx.Response, sendkey: str) -> str:
+    """从非 2xx 响应中提取可读错误信息（含限流等待时间），并确保不泄露 SendKey。"""
+    parts: list[str] = []
+    try:
+        data = response.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        message = str(data.get("message") or data.get("error") or "").strip()
+        code = str(data.get("code") or "").strip()
+        if message and code and code not in message:
+            parts.append(f"{code}: {message}")
+        elif message:
+            parts.append(message)
+        elif code:
+            parts.append(code)
+    headers = getattr(response, "headers", None)
+    retry_after = str(headers.get("Retry-After") or "").strip() if headers else ""
+    if response.status_code == 429 and retry_after:
+        parts.append(f"请在 {retry_after} 秒后重试")
+    detail = "，".join(parts)
+    if sendkey and detail:
+        detail = detail.replace(sendkey, "***")
+    return detail
 
 
 def serverchan_send(client: httpx.Client, push: dict[str, Any], title: str, markdown: str) -> None:
-    """POST 到 Server酱³。用 JSON 提交，中文与换行不用手工 urlencode。
+    """发送 Server酱通知（支持 Server酱 Max 新版 ``POST /v1/send`` 与旧版 Server酱³）。
 
-    这里不走公共的 `request_json`：那个 helper 只负责 raise_for_status 且不返回响应体，
-    而 Server酱的业务错误是放在 200 响应的 `code` 字段里的，必须自己看一眼。
+    - Max 模式使用 ``Authorization: Bearer <SendKey>`` 鉴权，SendKey 不进 URL，
+      并关闭重定向避免 301/302 把凭据发给跳转目标或把 POST 变成 GET。
+    - SC3 模式用 POST + JSON 提交，并检查 HTTP 200 响应体里的 ``code`` 字段。
     """
-    url = serverchan_url(push)
-    response = client.post(url, json={"title": title, "desp": markdown})
+    mode, url, sendkey = _serverchan_target(push)
+    if mode == "max":
+        payload = {
+            "title": (title or "").strip() or "米游签通知",
+            "desp": _truncate_utf8(markdown or "", SERVERCHAN_MAX_DESP_BYTES),
+        }
+        response = client.post(
+            url,
+            headers={"Authorization": f"Bearer {sendkey}"},
+            json=payload,
+            follow_redirects=False,
+        )
+        if getattr(response, "is_redirect", False) is True:
+            raise ValueError(f"Server酱请求返回了重定向（HTTP {response.status_code}），请检查网络代理配置")
+    else:
+        response = client.post(url, json={"title": title, "desp": markdown})
     try:
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
-        # HTTPStatusError 的文本带完整 URL，而 URL 里就是 SendKey，会被推送结果/日志/页面提示原样显示
-        raise ValueError(f"Server酱请求失败：HTTP {exc.response.status_code}") from None
+        # HTTPStatusError 的文本带完整 URL（SC3 模式下 URL 里就是 SendKey），会被推送结果/日志/页面提示原样显示
+        detail = _serverchan_http_error_detail(exc.response, sendkey)
+        suffix = f"（{detail}）" if detail else ""
+        raise ValueError(f"Server酱请求失败：HTTP {exc.response.status_code}{suffix}") from None
     try:
         data = response.json()
     except ValueError:
@@ -777,7 +855,10 @@ def serverchan_send(client: httpx.Client, push: dict[str, Any], title: str, mark
         return
     code = data.get("code")
     if code is not None and str(code) != "0":
-        raise ValueError(f"Server酱返回错误：{data.get('message') or code}")
+        detail = str(data.get("message") or data.get("error") or code)
+        if sendkey:
+            detail = detail.replace(sendkey, "***")
+        raise ValueError(f"Server酱返回错误：{detail}")
 
 
 def build_telegram_html(title: str, message: str, success: bool) -> str:

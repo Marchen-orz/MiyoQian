@@ -104,6 +104,11 @@ push:
       enable: false
       token: ""
       topic: ""
+    # Server酱 Max（max.ft07.com）：支持新版 scx-<uid>-<token>（推荐），并兼容旧版 Server酱³ 的 sctp...
+    - provider: serverchan
+      enable: false
+      sendkey: ""
+      uid: ""             # 可留空，自动从 SendKey 解析
     # QQ 开放平台官方机器人，和 provider: qq（OneBot）无关
     # user_openid / group_openid 可以手填，也可以在 Web 控制台点「绑定」按钮自动获取并保存
     - provider: qqbot
