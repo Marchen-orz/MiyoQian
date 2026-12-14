@@ -996,6 +996,12 @@ def build_bbs_section_html(summary: dict[str, Any]) -> str:
         </div>
         """.strip()
         for task in bbs["tasks"]
+        if task["executed"]
+    )
+    point_progress = (
+        progress_html(bbs["point_percent"], f'今日进度 {bbs["point_percent"]}%', "#168df5")
+        if bbs["possible_points"] > 0
+        else ""
     )
     return f"""
     <div style="{_CARD_STYLE}">
@@ -1004,7 +1010,7 @@ def build_bbs_section_html(summary: dict[str, Any]) -> str:
         今日 <b style="color:#102033;font-size:17px;">{bbs["today_done_points"]}/{bbs["possible_points"]}</b>
         实际 {bbs["actual_points"]} · 新增 {bbs["gained_points"]} · 总计 {bbs["total_points"] or "-"}
       </div>
-      {progress_html(bbs["point_percent"], f'今日进度 {bbs["point_percent"]}%', "#168df5")}
+      {point_progress}
       {task_rows}
     </div>
     """.strip()
@@ -1096,16 +1102,20 @@ def build_bbs_section_text(summary: dict[str, Any], markdown: bool = False) -> s
     bbs = summary["bbs"]
     if not bbs["present"]:
         return "- 本次未执行米游币任务"
-    lines = [
-        f"- 今日米游币获取进度 {text_bar(bbs['point_percent'])} {bbs['today_done_points']}/{bbs['possible_points']}",
-        f"- 米游币数量：实际已获得 {bbs['actual_points']}，本次新增 {bbs['gained_points']}，当前总计 {bbs['total_points'] or '-'}",
-    ]
+    lines = []
+    if bbs["possible_points"] > 0:
+        lines.append(
+            f"- 今日米游币获取进度 {text_bar(bbs['point_percent'])} "
+            f"{bbs['today_done_points']}/{bbs['possible_points']}"
+        )
+    lines.append(
+        f"- 米游币数量：实际已获得 {bbs['actual_points']}，本次新增 {bbs['gained_points']}，当前总计 {bbs['total_points'] or '-'}"
+    )
     for task in bbs["tasks"]:
+        if not task["executed"]:
+            continue
         bar = segmented_text_bar(task["done_percent"], task["failed_percent"])
-        if task["skipped"]:
-            lines.append(f"- {task['name']} {task['label']}")
-        else:
-            lines.append(f"- {task['name']} {bar} {task['label']} ({task['done']}/{task['total']})")
+        lines.append(f"- {task['name']} {bar} {task['label']} ({task['done']}/{task['total']})")
     if bbs["summary"]:
         lines.append(f"- {bbs['summary']}")
     return "\n".join(lines)
@@ -1331,6 +1341,7 @@ def task_progress(
     if any(line.startswith(f"{name}未开启") for line in lines):
         return {
             "name": name, "done": 0, "total": 0, "failed": 0, "skipped": True,
+            "executed": False,
             "done_percent": 0, "failed_percent": 0, "label": "跳过", "color": "#627389",
         }
     completed_by_skip = any(any(keyword in line for keyword in skip_keywords) for line in lines)
@@ -1359,6 +1370,7 @@ def task_progress(
         "total": total,
         "failed": failed,
         "skipped": False,
+        "executed": bool(started or failed or (done and not completed_by_skip)),
         "done_percent": status["done_percent"],
         "failed_percent": status["failed_percent"],
         "label": status["label"],
