@@ -18,6 +18,8 @@ concurrency:
 
 jobs:
   image:
+    # fork 没有 GHCR 写权限，只在官方仓库发布
+    if: github.repository == 'Marchen-orz/MiyoQian'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
