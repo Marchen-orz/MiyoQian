@@ -1059,11 +1059,22 @@ web:
 
 推送可以在 Web 控制台中配置。开启后，任务结束时会发送结果通知。
 
-如果只想失败时通知，勾选“仅失败时推送”，或设置：
+- **文字推送使用精简模板**（全局开关，`push.compact_text: true`）：仅保留各账号核心结果摘要与失败项，省略详细日志、进度条和未执行模块，适用于纯文本、Markdown、Telegram、飞书、QQ 等非 HTML 渠道（HTML 卡片渠道如 pushplus、邮箱正文不受影响）。
+- **仅失败时推送**（各通道独立开关，`error_only: true`）：每个通道可单独配置，互不影响；例如同时开启两个通道时，可以一个每次都推送、另一个仅在任务失败时推送。旧配置中顶层的 `push.error_only: true` 会在加载时自动迁移到各通道。
 
 ```yaml
 push:
-  error_only: true
+  compact_text: true   # 文字推送使用精简模板
+  channels:
+    - provider: pushplus
+      enable: true
+      error_only: false
+      token: "你的 token"
+      topic: ""
+    - provider: meow
+      enable: true
+      error_only: true  # 仅此通道在失败时推送
+      nickname: "你的昵称"
 ```
 
 ### pushplus

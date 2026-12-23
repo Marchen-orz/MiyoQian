@@ -58,7 +58,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "push": {
         "enable": False,
-        "error_only": False,
+        "compact_text": False,
         "channels": [],
     },
     "shop_exchange": {
@@ -189,7 +189,9 @@ def normalize_config(config: dict[str, Any]) -> None:
     push = config.setdefault("push", {})
     push["channels"] = normalize_push_channels(push)
     push["enable"] = any(channel.get("enable") for channel in push["channels"])
-    push["error_only"] = bool(push.get("error_only", False))
+    push["compact_text"] = parse_bool(push.get("compact_text", False))
+    # error_only 已下沉为各通道独立配置，旧版全局开关已在 normalize_push_channels 中迁移到各通道
+    push.pop("error_only", None)
     web = config.setdefault("web", {})
     web.setdefault("host", "127.0.0.1")
     web.setdefault("port", 5890)
@@ -427,6 +429,7 @@ def normalize_push_channels(push: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(raw_channels, list):
         raw_channels = []
 
+    legacy_error_only = parse_bool(push.get("error_only", False))
     channels: list[dict[str, Any]] = []
     seen: set[str] = set()
     for raw in raw_channels:
@@ -436,9 +439,11 @@ def normalize_push_channels(push: dict[str, Any]) -> list[dict[str, Any]]:
         if provider not in allowed or provider in seen:
             continue
         seen.add(provider)
+        has_channel_error_only = "error_only" in raw and raw.get("error_only") is not None
         channel: dict[str, Any] = {
             "provider": provider,
             "enable": parse_bool(raw.get("enable", push.get("enable", False))),
+            "error_only": parse_bool(raw.get("error_only")) if has_channel_error_only else legacy_error_only,
         }
         defaults = PUSH_CHANNEL_DEFAULTS.get(provider, {})
         for field in PUSH_CHANNEL_FIELDS[provider]:

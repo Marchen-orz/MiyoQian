@@ -98,21 +98,24 @@ bbs:
     - 3
 
 push:
-  error_only: false
+  compact_text: false     # 文字推送使用精简模板（仅保留各账号核心结果，省略详细日志；适用于非 HTML 渠道）
   channels:
     - provider: pushplus
       enable: false
+      error_only: false   # 仅任务失败时通过此通道推送（每个通道独立配置）
       token: ""
       topic: ""
     # Server酱 Max（max.ft07.com）：支持新版 scx-<uid>-<token>（推荐），并兼容旧版 Server酱³ 的 sctp...
     - provider: serverchan
       enable: false
+      error_only: false
       sendkey: ""
       uid: ""             # 可留空，自动从 SendKey 解析
     # QQ 开放平台官方机器人，和 provider: qq（OneBot）无关
     # user_openid / group_openid 可以手填，也可以在 Web 控制台点「绑定」按钮自动获取并保存
     - provider: qqbot
       enable: false
+      error_only: false
       app_id: ""
       client_secret: ""
       user_openid: ""
@@ -122,12 +125,14 @@ push:
     # Gotify（自托管通知服务）
     - provider: gotify
       enable: false
+      error_only: false
       server: ""          # 服务器地址，形如 https://gotify.example.com，不含 /message 路径
       token: ""           # App Token
       priority: 5         # 优先级 0-10，默认 5
     # MeoW（鸿蒙推送 App）
     - provider: meow
       enable: false
+      error_only: false
       nickname: ""        # MeoW App 里的推送昵称，不能包含 /
 
 shop_exchange:

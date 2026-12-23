@@ -332,11 +332,21 @@ class WebApp:
             self.log(push_result, "push")
         return []
 
-    def test_push_channels(self, channel: dict[str, Any] | None = None) -> str:
+    def test_push_channels(
+        self,
+        channel: dict[str, Any] | None = None,
+        *,
+        compact_text: bool | None = None,
+    ) -> str:
         with self.lock:
             config = copy.deepcopy(self.config)
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         message = f"这是一条推送测试消息\n发送时间: {now}\n如收到消息，说明该通道可用"
+        use_compact = (
+            bool(compact_text)
+            if compact_text is not None
+            else bool((config.get("push") or {}).get("compact_text", False))
+        )
         if isinstance(channel, dict) and channel.get("provider"):
             # 弹窗里的参数可能还没保存，测试直接用它算出来的通道。
             # 这里拼一份只含该通道、总开关打开的临时配置，复用普通的 send_push，
@@ -344,14 +354,24 @@ class WebApp:
             targets = normalize_push_channels({"channels": [channel]})
             if not targets:
                 raise ValueError("请先填写该通道的参数")
-            # send_push 只会发 enable 的通道，这里强制标记一下
+            # send_push 只会发 enable 的通道，测试也不应被 error_only 拦掉
             for target in targets:
                 target["enable"] = True
-            scoped = {"push": {"enable": True, "error_only": False, "channels": targets}}
+                target["error_only"] = False
+            scoped = {
+                "push": {
+                    "enable": True,
+                    "error_only": False,
+                    "compact_text": use_compact,
+                    "channels": targets,
+                }
+            }
             result = send_push(scoped, "米游签推送测试", message, success=False)
         else:
             if not push_channels(config.get("push") or {}):
                 raise ValueError("请先启用至少一个推送通道")
+            if compact_text is not None:
+                config.setdefault("push", {})["compact_text"] = use_compact
             result = send_push(config, "米游签推送测试", message, success=False)
         if result:
             self.log(result, "push")
@@ -1584,7 +1604,7 @@ def ensure_push_channel(config: dict[str, Any], provider: str) -> dict[str, Any]
         if isinstance(channel, dict) and str(channel.get("provider") or "") == provider:
             return channel
     fields = PUSH_CHANNEL_FIELDS.get(provider, ())
-    channel: dict[str, Any] = {"provider": provider, "enable": True}
+    channel: dict[str, Any] = {"provider": provider, "enable": True, "error_only": False}
     for field in fields:
         channel[field] = PUSH_CHANNEL_DEFAULTS.get(provider, {}).get(field, "")
     channels.append(channel)
@@ -1834,7 +1854,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/push/test":
                 channel = payload.get("channel") if isinstance(payload, dict) else None
-                result = self.app.test_push_channels(channel)
+                compact_text = (
+                    payload.get("compact_text")
+                    if isinstance(payload, dict) and "compact_text" in payload
+                    else None
+                )
+                result = self.app.test_push_channels(channel, compact_text=compact_text)
                 # single 让页面能判断服务端是否已支持「只测单条通道」
                 self.send_json(
                     {"ok": True, "result": result, "single": isinstance(channel, dict)}

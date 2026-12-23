@@ -47,22 +47,33 @@ def send_task_push(config: dict[str, Any], lines: list[str]) -> str:
     return send_push(config, title, "\n".join(lines), success=success)
 
 
+def _channel_error_only(push: dict[str, Any], channel: dict[str, Any]) -> bool:
+    """读取通道独立的 error_only 开关；旧配置未写该字段时兼容回退到顶层 push.error_only。"""
+    if "error_only" in channel and channel.get("error_only") is not None:
+        return bool(channel.get("error_only"))
+    return bool(push.get("error_only", False))
+
+
 def send_push(config: dict[str, Any], title: str, message: str, success: bool = True) -> str:
     push = config.get("push") or {}
     if not push.get("enable"):
         return ""
-    if push.get("error_only") and success:
-        return ""
     channels = push_channels(push)
     if not channels:
         return "推送失败: 未配置推送通道"
+    target_channels = [
+        channel for channel in channels if not (success and _channel_error_only(push, channel))
+    ]
+    if not target_channels:
+        return ""
+    compact_text = bool(push.get("compact_text", False))
     results: list[str] = []
     try:
         with httpx.Client(timeout=20, follow_redirects=True) as client:
-            for channel in channels:
+            for channel in target_channels:
                 provider = str(channel.get("provider") or "").strip().lower()
                 try:
-                    _send(client, provider, channel, title, message, success)
+                    _send(client, provider, channel, title, message, success, compact_text=compact_text)
                     results.append(f"{provider}: 成功")
                 except Exception as exc:
                     results.append(f"{provider}: 失败 ({exc})")
@@ -83,15 +94,18 @@ def send_exchange_push(
     push = config.get("push") or {}
     if not push.get("enable"):
         return ""
-    if push.get("error_only") and success:
-        return ""
     channels = push_channels(push)
     if not channels:
         return "推送失败: 未配置推送通道"
+    target_channels = [
+        channel for channel in channels if not (success and _channel_error_only(push, channel))
+    ]
+    if not target_channels:
+        return ""
     results: list[str] = []
     try:
         with httpx.Client(timeout=20, follow_redirects=True) as client:
-            for channel in channels:
+            for channel in target_channels:
                 provider = str(channel.get("provider") or "").strip().lower()
                 try:
                     _send_exchange(client, provider, channel, title, goods_name, result, plan, success)
@@ -485,7 +499,15 @@ def _send_update(
     raise ValueError(f"不支持的推送通道: {provider}")
 
 
-def _send(client: httpx.Client, provider: str, push: dict[str, Any], title: str, message: str, success: bool) -> None:
+def _send(
+    client: httpx.Client,
+    provider: str,
+    push: dict[str, Any],
+    title: str,
+    message: str,
+    success: bool,
+    compact_text: bool = False,
+) -> None:
     token = str(push.get("token") or "").strip()
     webhook = str(push.get("webhook") or "").strip()
     topic = str(push.get("topic") or "").strip()
@@ -507,8 +529,8 @@ def _send(client: httpx.Client, provider: str, push: dict[str, Any], title: str,
     mail_from = str(push.get("mail_from") or smtp_user).strip()
     mail_to = str(push.get("mail_to") or "").strip()
     smtp_ssl = bool(push.get("smtp_ssl", True))
-    markdown_message = build_push_markdown(title, message, success)
-    plain_message = build_push_text(title, message, success)
+    markdown_message = build_push_markdown(title, message, success, compact=compact_text)
+    plain_message = build_push_text(title, message, success, compact=compact_text)
 
     if provider == "qq":
         require(push_url, "push_url")
@@ -527,22 +549,26 @@ def _send(client: httpx.Client, provider: str, push: dict[str, Any], title: str,
         else:
             raise ValueError("msg_type must be 'group' or 'private'")
 
-        lines = message.splitlines()
+        if compact_text:
+            qq_message = plain_message
+        else:
+            lines = message.splitlines()
 
-        prefix_skip = (
-            "正在",
-            "游戏社区签到汇总",
-            "游戏社区成功项",
-            "米游币任务汇总",
-            "米游币成功项",
-        )
-        filtered = []
-        for line in lines:
-            if line.endswith("社区签到成功"):
-                continue
-            if any(line.startswith(p) for p in prefix_skip):
-                continue
-            filtered.append(line)
+            prefix_skip = (
+                "正在",
+                "游戏社区签到汇总",
+                "游戏社区成功项",
+                "米游币任务汇总",
+                "米游币成功项",
+            )
+            filtered = []
+            for line in lines:
+                if line.endswith("社区签到成功"):
+                    continue
+                if any(line.startswith(p) for p in prefix_skip):
+                    continue
+                filtered.append(line)
+            qq_message = "\n".join(filtered)
 
         bot = OneBotHTTP(
             base_url=push_url,
@@ -553,7 +579,7 @@ def _send(client: httpx.Client, provider: str, push: dict[str, Any], title: str,
             bot.send_msg(
                 user_id=user_id,
                 group_id=group_id,
-                message="\n".join(filtered),
+                message=qq_message,
                 message_type=message_type,
             )
         except Exception as ex:
@@ -585,7 +611,11 @@ def _send(client: httpx.Client, provider: str, push: dict[str, Any], title: str,
             client,
             "POST",
             url,
-            json={"chat_id": chat_id, "text": build_telegram_html(title, message, success), "parse_mode": "HTML"},
+            json={
+                "chat_id": chat_id,
+                "text": build_telegram_html(title, message, success, compact=compact_text),
+                "parse_mode": "HTML",
+            },
         )
         return
 
@@ -601,7 +631,7 @@ def _send(client: httpx.Client, provider: str, push: dict[str, Any], title: str,
 
     if provider == "feishubot":
         require(webhook, "webhook")
-        payload = build_feishu_post(title, message, success)
+        payload = build_feishu_post(title, message, success, compact=compact_text)
         if secret:
             now = int(time.time())
             payload["timestamp"] = str(now)
@@ -861,19 +891,22 @@ def serverchan_send(client: httpx.Client, push: dict[str, Any], title: str, mark
         raise ValueError(f"Server酱返回错误：{detail}")
 
 
-def build_telegram_html(title: str, message: str, success: bool) -> str:
+def build_telegram_html(title: str, message: str, success: bool, compact: bool = False) -> str:
     context = build_template_context(title, message, success, detail_limit=2600)
-    for key in ("account_sections_text",):
+    for key in ("account_sections_text", "account_sections_compact_text"):
         context[key] = html.escape(context[key])
-    return render_template("telegram.html", context)
+    template_name = "telegram_compact.html" if compact else "telegram.html"
+    return render_template(template_name, context)
 
 
-def build_push_markdown(title: str, message: str, success: bool) -> str:
-    return render_template("markdown.md", build_template_context(title, message, success))
+def build_push_markdown(title: str, message: str, success: bool, compact: bool = False) -> str:
+    template_name = "markdown_compact.md" if compact else "markdown.md"
+    return render_template(template_name, build_template_context(title, message, success))
 
 
-def build_push_text(title: str, message: str, success: bool) -> str:
-    return render_template("text.txt", build_template_context(title, message, success))
+def build_push_text(title: str, message: str, success: bool, compact: bool = False) -> str:
+    template_name = "text_compact.txt" if compact else "text.txt"
+    return render_template(template_name, build_template_context(title, message, success))
 
 
 def build_template_context(title: str, message: str, success: bool, detail_limit: int | None = None) -> dict[str, str]:
@@ -894,6 +927,8 @@ def build_template_context(title: str, message: str, success: bool, detail_limit
         "account_sections_html": build_account_sections_html(summary),
         "account_sections_markdown": build_account_sections_text(summary, markdown=True),
         "account_sections_text": build_account_sections_text(summary),
+        "account_sections_compact_markdown": build_account_sections_compact_text(summary, markdown=True),
+        "account_sections_compact_text": build_account_sections_compact_text(summary),
         "detail_html": html.escape(detail),
         "detail_markdown": escape_markdown_code(detail),
         "detail_text": detail,
@@ -1012,6 +1047,95 @@ def build_account_sections_text(summary: dict[str, Any], markdown: bool = False)
             )
         )
     return "\n\n".join(blocks)
+
+
+def build_account_sections_compact_text(summary: dict[str, Any], markdown: bool = False) -> str:
+    """精简版账号摘要：只保留已执行模块的核心结果与失败项，省略未执行模块、进度条和详细日志。"""
+    sections = summary["sections"]
+    if not sections:
+        return "- 无账号信息"
+    blocks: list[str] = []
+    for section in sections:
+        heading = f"**{section['label']}**" if markdown else f"[{section['label']}]"
+        lines: list[str] = [heading]
+        lines.extend(build_compact_result_lines("游戏签到", section["game"], markdown=markdown))
+        lines.extend(build_compact_result_lines("云游戏", section["cloud_game"], markdown=markdown))
+        lines.extend(build_compact_bbs_lines(section, markdown=markdown))
+        if len(lines) == 1:
+            raw_lines = section.get("raw_lines") or []
+            fallback = truncate_text("\n".join(raw_lines[:8]), 600) if raw_lines else "无任务日志"
+            lines.append(fallback)
+        else:
+            for notice in extract_compact_notice_lines(section.get("raw_lines") or []):
+                if not any(notice in existing for existing in lines):
+                    prefix = "- **异常**：" if markdown else "- 异常："
+                    lines.append(f"{prefix}{shorten_text(notice, 120)}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def build_compact_result_lines(title: str, result: dict[str, Any], markdown: bool = False) -> list[str]:
+    if not result["present"]:
+        return []
+    counts = [f"成功 {result['success']}"]
+    if result["failed"]:
+        counts.append(f"失败 {result['failed']}")
+    if result["skipped"]:
+        counts.append(f"跳过 {result['skipped']}")
+    reward_suffix = ""
+    items = result.get("items") or []
+    if items:
+        shown = [shorten_text(item, 40) for item in items[:6]]
+        extra = f" 等 {len(items)} 项" if len(items) > 6 else ""
+        reward_suffix = f"（{'；'.join(shown)}{extra}）"
+    label = f"**{title}**" if markdown else title
+    lines = [f"- {label}：{'，'.join(counts)}{reward_suffix}"]
+    failed_items = result.get("failed_items") or []
+    if failed_items:
+        shown_failed = [shorten_text(item, 60) for item in failed_items[:6]]
+        extra = f" 等 {len(failed_items)} 项" if len(failed_items) > 6 else ""
+        prefix = "  - 失败：" if markdown else "  失败："
+        lines.append(f"{prefix}{'；'.join(shown_failed)}{extra}")
+    return lines
+
+
+def build_compact_bbs_lines(summary: dict[str, Any], markdown: bool = False) -> list[str]:
+    bbs = summary["bbs"]
+    if not bbs["present"]:
+        return []
+    parts: list[str] = []
+    if bbs["possible_points"] > 0:
+        parts.append(f"今日 {bbs['today_done_points']}/{bbs['possible_points']}")
+    else:
+        parts.append(f"今日已得 {bbs['actual_points']}")
+    parts.append(f"新增 {bbs['gained_points']}")
+    if bbs["total_points"]:
+        parts.append(f"总计 {bbs['total_points']}")
+    failed_tasks = [f"{task['name']} {task['label']}" for task in bbs["tasks"] if task["failed"] > 0]
+    fail_suffix = f"（{'、'.join(failed_tasks)}）" if failed_tasks else ""
+    label = "**米游币**" if markdown else "米游币"
+    lines = [f"- {label}：{'，'.join(parts)}{fail_suffix}"]
+    failed_items = bbs.get("failed_items") or []
+    if failed_items:
+        shown_failed = [shorten_text(item, 60) for item in failed_items[:4]]
+        extra = f" 等 {len(failed_items)} 项" if len(failed_items) > 4 else ""
+        prefix = "  - 失败：" if markdown else "  失败："
+        lines.append(f"{prefix}{'；'.join(shown_failed)}{extra}")
+    return lines
+
+
+def extract_compact_notice_lines(lines: list[str]) -> list[str]:
+    """保留精简摘要里没被模块统计覆盖到的关键异常提示。"""
+    markers = (
+        DAMAGOU_BALANCE_INSUFFICIENT_MESSAGE,
+        "任务状态获取失败，请检查 cookie/stoken",
+        "获取帖子列表失败，无法执行看帖/点赞/分享",
+    )
+    notices: list[str] = []
+    for line in lines:
+        if any(marker in line for marker in markers):
+            notices.append(line)
+    return dedupe(notices)[:3]
 
 
 def build_game_section_html(summary: dict[str, Any]) -> str:
@@ -1252,16 +1376,19 @@ def build_account_summary(label: str, lines: list[str], success: bool) -> dict[s
     bbs_end = first_line(lines, "社区任务结束：")
     points = parse_point_summary(bbs_summary, bbs_progress, bbs_end, bbs_completed)
     bbs_tasks = build_bbs_tasks(lines)
+    bbs_failed_items = task_items(lines, "米游币失败项：")
     bbs_present = bool(bbs_summary or bbs_progress or any("米游币" in line or "社区签到" in line for line in lines))
 
     return {
         "label": label,
+        "raw_lines": list(lines),
         "game": game,
         "cloud_game": cloud_game,
         "bbs": {
             "present": bbs_present,
             "summary": bbs_summary,
             "tasks": bbs_tasks,
+            "failed_items": bbs_failed_items,
             "possible_points": points["possible"],
             "actual_points": points["actual"],
             "gained_points": points["gained"],
@@ -1741,12 +1868,33 @@ def build_update_text(title: str, update_info: dict[str, Any]) -> str:
     return render_template("update_text.txt", build_update_template_context(title, update_info))
 
 
-def build_feishu_post(title: str, message: str, success: bool) -> dict[str, Any]:
+def build_feishu_post(title: str, message: str, success: bool, compact: bool = False) -> dict[str, Any]:
     lines = normalize_message_lines(message)
     summary = build_structured_summary(lines, success)
-    content: list[list[dict[str, str]]] = [
+    now_text = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if compact:
+        content: list[list[dict[str, str]]] = [
+            [{"tag": "text", "text": f"状态：{format_status(success)} · {now_text}"}],
+        ]
+        compact_body = build_account_sections_compact_text(summary)
+        for block in compact_body.split("\n\n"):
+            content.append([{"tag": "text", "text": ""}])
+            for line in block.splitlines():
+                content.append([{"tag": "text", "text": line}])
+        return {
+            "msg_type": "post",
+            "content": {
+                "post": {
+                    "zh_cn": {
+                        "title": title,
+                        "content": content,
+                    }
+                }
+            },
+        }
+    content = [
         [{"tag": "text", "text": f"状态：{format_status(success)}"}],
-        [{"tag": "text", "text": f"时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"}],
+        [{"tag": "text", "text": f"时间：{now_text}"}],
     ]
     for section in summary["sections"]:
         content.extend(

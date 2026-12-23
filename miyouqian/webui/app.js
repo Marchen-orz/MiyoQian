@@ -380,11 +380,15 @@ function pushChannelIcon(provider) {
 }
 
 function pushChannelStateText(channel) {
-  if (channel?.enable) return "已启用";
+  if (channel?.enable) return channel.error_only ? "已启用 · 仅失败" : "已启用";
   return hasPushChannelConfig(channel) ? "已关闭" : "未配置";
 }
 
 function renderPushChannels() {
+  const pushCompactTextEl = $("pushCompactText");
+  if (pushCompactTextEl) {
+    pushCompactTextEl.checked = Boolean(config.push?.compact_text);
+  }
   const byProvider = new Map(
     (config.push?.channels || []).map((channel) => [channel.provider, channel]),
   );
@@ -493,8 +497,8 @@ function openPushChannelModal(provider) {
           <input type="checkbox" data-push-toggle="${escapeAttr(provider)}" ${channel?.enable ? "checked" : ""} />
           <span>启用此通道</span>
         </label>
-        <label class="check-row push-channel-enable" title="所有推送通道共用这个开关">
-          <input type="checkbox" data-push-error-only ${config.push?.error_only ? "checked" : ""} />
+        <label class="check-row push-channel-enable" title="仅当任务出现失败时通过此通道推送（各通道独立配置）">
+          <input type="checkbox" data-push-error-only ${channel?.error_only ? "checked" : ""} />
           <span>仅失败时推送</span>
         </label>
       </div>
@@ -533,14 +537,6 @@ function openPushChannelModal(provider) {
         showToast(error.message),
       );
     });
-  overlay.querySelector("[data-push-error-only]").addEventListener("change", (event) => {
-    // 这是全局开关，改完立即保存，所有弹窗里看到的都是同一个值
-    config.push = config.push || {};
-    config.push.error_only = event.target.checked;
-    autoSaveConfig()
-      .then(() => showToast(event.target.checked ? "已改为仅失败时推送" : "已改为每次都推送"))
-      .catch((error) => showToast(error.message));
-  });
   document.addEventListener("keydown", pushChannelModalKeydown);
   renderPushChannelModal();
   const firstField = overlay.querySelector(
@@ -594,7 +590,7 @@ function renderPushChannelModal() {
   const toggle = pushModalEl.querySelector("[data-push-toggle]");
   if (toggle) toggle.checked = Boolean(channel?.enable);
   const errorOnly = pushModalEl.querySelector("[data-push-error-only]");
-  if (errorOnly) errorOnly.checked = Boolean(config.push?.error_only);
+  if (errorOnly) errorOnly.checked = Boolean(channel?.error_only);
   const state = pushModalEl.querySelector("[data-push-modal-state]");
   if (state) state.textContent = pushChannelStateText(saved);
   body.innerHTML = `
@@ -636,9 +632,13 @@ async function testPushChannel(button) {
   if (button) button.disabled = true;
   showToast(`正在发送${label}测试消息…`);
   try {
+    const compactTextEl = $("pushCompactText");
+    const compactText = compactTextEl
+      ? Boolean(compactTextEl.checked)
+      : Boolean(config.push?.compact_text);
     const response = await api("/api/push/test", {
       method: "POST",
-      body: JSON.stringify({ channel }),
+      body: JSON.stringify({ channel, compact_text: compactText }),
     });
     // 旧版服务端没有 single 字段：它会忽略 channel，把已启用的通道全测一遍
     if (response.single !== true) {
@@ -1216,6 +1216,7 @@ function cleanPushChannel(channel) {
   const cleaned = {
     provider,
     enable: Boolean(channel.enable),
+    error_only: Boolean(channel.error_only),
   };
   pushChannelFieldNames(provider).forEach((key) => {
     if (key === "smtp_port") {
@@ -1966,8 +1967,15 @@ function collectConfig() {
   config.games = config.games || {};
   config.cloud_games = config.cloud_games || {};
   config.bbs = { ...(config.bbs || {}) };
-  // 「仅失败时推送」在通道弹窗里改，值直接维护在 config 上，不再从 DOM 读
+  // 「文字推送使用精简模板」是全局开关，「仅失败时推送」已下沉到各通道独立配置
   config.push = config.push || {};
+  const pushCompactTextEl = $("pushCompactText");
+  if (pushCompactTextEl) {
+    config.push.compact_text = Boolean(pushCompactTextEl.checked);
+  } else {
+    config.push.compact_text = Boolean(config.push.compact_text);
+  }
+  delete config.push.error_only;
   // 通道参数在弹窗里编辑、保存时写回内存，这里只做规整和过滤，
   // 不能从 DOM 重建，否则弹窗外的通道会被整条丢掉
   config.push.channels = (config.push.channels || [])
@@ -2021,22 +2029,26 @@ function collectConfig() {
 
 function collectPushChannel(row) {
   const toggle = row.querySelector("[data-push-toggle]");
+  const errorOnly = row.querySelector("[data-push-error-only]");
   const provider = row.dataset.pushProvider;
   const channel = emptyPushChannel(provider);
-  channel.enable = Boolean(toggle ?.checked);
-  row.querySelectorAll("[data-push-field]").forEach((field) => {
-    if (["smtp_ssl", "plain_text"].includes(field.dataset.pushField)) {
-      channel[field.dataset.pushField] = field.type === "checkbox" ? field.checked: field.value === "true";
-  } else if (field.type === "checkbox") {
-    channel[field.dataset.pushField] = field.checked;
-  } else if (field.tagName === "SELECT") {
-    channel[field.dataset.pushField] = field.value;
-  } else if (field.dataset.pushField === "smtp_port") {
-    channel.smtp_port = Number(field.value || 465);
-  } else {
-    channel[field.dataset.pushField] = field.value.trim();
+  channel.enable = Boolean(toggle?.checked);
+  if (errorOnly) {
+    channel.error_only = Boolean(errorOnly.checked);
   }
-});
+  row.querySelectorAll("[data-push-field]").forEach((field) => {
+    if (["smtp_ssl", "plain_text", "error_only"].includes(field.dataset.pushField)) {
+      channel[field.dataset.pushField] = field.type === "checkbox" ? field.checked : field.value === "true";
+    } else if (field.type === "checkbox") {
+      channel[field.dataset.pushField] = field.checked;
+    } else if (field.tagName === "SELECT") {
+      channel[field.dataset.pushField] = field.value;
+    } else if (field.dataset.pushField === "smtp_port") {
+      channel.smtp_port = Number(field.value || 465);
+    } else {
+      channel[field.dataset.pushField] = field.value.trim();
+    }
+  });
   return channel;
 }
 
