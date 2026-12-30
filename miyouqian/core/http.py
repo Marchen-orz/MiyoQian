@@ -8,11 +8,13 @@ from typing import Any
 
 import httpx
 
-# HTTPTransport(retries=N) 只覆盖建立连接阶段（ConnectError / ConnectTimeout），
-# 连接建立后的读超时、被对端中断不会重试，需要在这里补上。
+# 连接错误和读取错误分别重试，避免自定义 HTTPTransport 导致环境代理配置失效。
+CONNECT_RETRIES = 3
 READ_RETRIES = 2
 RETRY_BACKOFF_SECONDS = 1.5
-RETRYABLE_ERRORS = (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError)
+
+CONNECT_RETRYABLE_ERRORS = (httpx.ConnectTimeout, httpx.ConnectError)
+READ_RETRYABLE_ERRORS = (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError)
 
 
 class ApiError(RuntimeError):
@@ -21,10 +23,8 @@ class ApiError(RuntimeError):
 
 class ApiClient:
     def __init__(self, timeout: float = 30.0) -> None:
-        transport = httpx.HTTPTransport(retries=3)
         self._client = httpx.Client(
             timeout=timeout,
-            transport=transport,
             follow_redirects=True,
         )
 
@@ -72,15 +72,24 @@ class ApiClient:
         return data, response.headers
 
     def _send(self, method: str, url: str, retries: int, **kwargs: Any) -> httpx.Response:
-        attempt = 0
+        connect_attempt = 0
+        read_attempt = 0
+
         while True:
             try:
                 return self._client.request(method, url, **kwargs)
-            except RETRYABLE_ERRORS:
-                if attempt >= retries:
+
+            except CONNECT_RETRYABLE_ERRORS:
+                if connect_attempt >= CONNECT_RETRIES:
                     raise
-                attempt += 1
-                time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+                connect_attempt += 1
+                time.sleep(RETRY_BACKOFF_SECONDS * connect_attempt)
+
+            except READ_RETRYABLE_ERRORS:
+                if read_attempt >= retries:
+                    raise
+                read_attempt += 1
+                time.sleep(RETRY_BACKOFF_SECONDS * read_attempt)
 
     def close(self) -> None:
         self._client.close()
