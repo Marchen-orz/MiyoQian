@@ -400,6 +400,16 @@ ls -la /app/state
 
 - 容器内时区默认为 `Asia/Shanghai`，如需修改可在 `docker-compose.yml` 中调整 `TZ` 环境变量
 - 默认映射到宿主机所有网卡的 `5890` 端口，局域网或公网访问还需要在宿主机层面配置防火墙、安全组、端口转发或反向代理
+- 需要通过代理访问米游社时，在 `docker-compose.yml` 的 `environment` 中设置代理，支持 `http://` 和 `socks5://`。OneBot、自建验证码等局域网服务也会走代理，要直连的地址请写进 `NO_PROXY`（逐个填写主机名或 IP，不支持 `192.168.1.0/24` 这类网段）：
+
+  ```yaml
+  environment:
+    - TZ=Asia/Shanghai
+    - HTTP_PROXY=http://192.168.1.2:7890
+    - HTTPS_PROXY=http://192.168.1.2:7890
+    - NO_PROXY=localhost,127.0.0.1,192.168.1.10
+  ```
+
 - 如需修改容器内监听端口，同时修改 `docker-compose.yml` 的 `ports` 和 Docker 启动命令中的 `--port`
 - 公网访问时请务必设置 Web 控制台密码，首次访问页面会引导设置密码
 

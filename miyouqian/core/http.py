@@ -8,8 +8,9 @@ from typing import Any
 
 import httpx
 
-# 连接错误和读取错误分别重试，避免自定义 HTTPTransport 导致环境代理配置失效。
-CONNECT_RETRIES = 3
+# 不要给 httpx.Client 传自定义 transport：那样会忽略 HTTP_PROXY 等环境变量里的代理。
+# 连接失败时请求还没发出，任何方法都能安全重试；首次立即重试，避免耽误定点兑换。
+CONNECT_RETRY_DELAYS = (0, 0.5, 1)
 READ_RETRIES = 2
 RETRY_BACKOFF_SECONDS = 1.5
 
@@ -51,7 +52,7 @@ class ApiClient:
     def _request_json_with_headers(
         self, method: str, url: str, check_status: bool = True, retries: int | None = None, **kwargs: Any
     ) -> tuple[dict[str, Any], httpx.Headers]:
-        """retries 是读超时等错误的额外重试次数，缺省时只有 GET 重试，POST 不重试。
+        """retries 是读超时等错误的额外重试次数，缺省时只有 GET 重试，POST 不重试；连接失败不受它限制。
 
         POST 读超时时服务端可能已经处理了请求，重发会造成重复提交；调用方也可以显式传
         retries=0 关闭重试（如验证码识别：重试会白等数倍时间，还可能消耗掉同一个 challenge）。
@@ -80,10 +81,10 @@ class ApiClient:
                 return self._client.request(method, url, **kwargs)
 
             except CONNECT_RETRYABLE_ERRORS:
-                if connect_attempt >= CONNECT_RETRIES:
+                if connect_attempt >= len(CONNECT_RETRY_DELAYS):
                     raise
+                time.sleep(CONNECT_RETRY_DELAYS[connect_attempt])
                 connect_attempt += 1
-                time.sleep(RETRY_BACKOFF_SECONDS * connect_attempt)
 
             except READ_RETRYABLE_ERRORS:
                 if read_attempt >= retries:
