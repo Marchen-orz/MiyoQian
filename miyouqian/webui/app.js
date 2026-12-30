@@ -4163,7 +4163,7 @@ function renderUpdatePanel() {
   const notifyHint = !notifyOnUpdate
     ? "已关闭，发现新版本时仅在 Web 控制台显示提醒，不发送推送"
     : pushReady
-      ? "将通过已启用的推送通道发送新版本通知，同一提交仅提醒一次"
+      ? "仅后台自动检测到未查看的新版本时发送推送，同一提交仅提醒一次"
       : "当前未启用推送通道，前往上方「消息推送」开启后自动生效";
 
   host.innerHTML = `

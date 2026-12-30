@@ -146,7 +146,7 @@ class WebApp:
         self._last_update_check_monotonic = 0.0
         self._next_update_check_monotonic = 0.0
         self._update_last_logged_commit = ""
-        self._update_last_notified_commit = self._load_notified_commit()
+        self._update_last_notified_commit, self._update_last_seen_commit = self._load_notify_state()
         self.update_state: dict[str, Any] = {
             "running": False,
             "checking": False,
@@ -1304,35 +1304,73 @@ class WebApp:
     # -----------------------------------------------------------------------
     # 检查更新与自动更新
     # -----------------------------------------------------------------------
-    def _load_notified_commit(self) -> str:
+    def _load_notify_state(self) -> tuple[str, str]:
         path = update_notify_state_path(self.config_path, self.config)
         if not path.is_file():
-            return ""
+            return "", ""
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                return str(data.get("commit") or "").strip().lower()
+                notified = str(data.get("commit") or "").strip().lower()
+                seen = str(data.get("seen_commit") or "").strip().lower()
+                return notified, seen
         except Exception:
             pass
-        return ""
+        return "", ""
 
-    def _save_notified_commit(self, commit: str) -> None:
-        if not commit:
-            return
+    def _save_notify_state(
+        self,
+        *,
+        notified_commit: str | None = None,
+        seen_commit: str | None = None,
+    ) -> None:
         with self.lock:
             path = update_notify_state_path(self.config_path, self.config)
+            current_notified = self._update_last_notified_commit
+            current_seen = self._update_last_seen_commit
+        existing: dict[str, Any] = {}
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    existing = raw
+            except Exception:
+                pass
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        payload: dict[str, Any] = {
+            "commit": current_notified,
+            "notified_at": str(existing.get("notified_at") or ""),
+            "seen_commit": current_seen,
+            "seen_at": str(existing.get("seen_at") or ""),
+        }
+        if notified_commit is not None:
+            payload["commit"] = notified_commit
+            payload["notified_at"] = now_str
+        if seen_commit is not None:
+            payload["seen_commit"] = seen_commit
+            payload["seen_at"] = now_str
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "commit": commit,
-                "notified_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            }
             path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         except OSError:
             pass
 
+    def _mark_update_seen(self, info: dict[str, Any]) -> None:
+        """记录用户在页面进入或手动检查时已看到的新版本，避免后台再重复推送。"""
+        if not info.get("has_update"):
+            return
+        remote = info.get("remote") if isinstance(info.get("remote"), dict) else {}
+        remote_commit = str(remote.get("commit") or "").strip().lower()
+        if not remote_commit:
+            return
+        with self.lock:
+            if remote_commit in (self._update_last_seen_commit, self._update_last_notified_commit):
+                return
+            self._update_last_seen_commit = remote_commit
+        self._save_notify_state(seen_commit=remote_commit)
+
     def _maybe_notify_update(self, info: dict[str, Any]) -> str:
-        """首次自动发现新提交时，按配置通过已启用的推送通道发送提醒（同一提交仅推一次）。"""
+        """后台自动发现未查看的新提交时，按配置通过已启用的推送通道发送提醒（同一提交仅推一次）。"""
         if not info.get("has_update"):
             return ""
         remote = info.get("remote") if isinstance(info.get("remote"), dict) else {}
@@ -1342,10 +1380,11 @@ class WebApp:
         with self.lock:
             cfg = copy.deepcopy(self.config)
             already_notified = self._update_last_notified_commit
+            already_seen = self._update_last_seen_commit
         update_cfg = cfg.get("update") or {}
         if not update_cfg.get("notify_on_update", True):
             return ""
-        if remote_commit == already_notified:
+        if remote_commit in (already_notified, already_seen):
             return ""
         push_cfg = cfg.get("push") or {}
         if not push_cfg.get("enable") or not push_channels(push_cfg):
@@ -1358,7 +1397,7 @@ class WebApp:
                 with self.lock:
                     self._update_last_notified_commit = remote_commit
                     self.update_state["notified_commit"] = remote_commit
-                self._save_notified_commit(remote_commit)
+                self._save_notify_state(notified_commit=remote_commit)
         return result
 
     def _update_mirrors(self, payload: dict[str, Any] | None = None) -> tuple[str, str]:
@@ -1396,6 +1435,7 @@ class WebApp:
         silent: bool = False,
         auto: bool = False,
         allow_cached: bool = False,
+        mark_seen: bool = False,
     ) -> dict[str, Any]:
         gh_mirror, ghcr_mirror = self._update_mirrors(payload)
         with self._update_check_lock:
@@ -1404,6 +1444,8 @@ class WebApp:
                     cached = copy.deepcopy(self.update_state.get("check"))
                     age = time.monotonic() - self._last_update_check_monotonic
                 if cached and self._last_update_check_monotonic > 0 and age < UPDATE_PAGE_CHECK_COOLDOWN_SECONDS:
+                    if mark_seen and cached.get("has_update"):
+                        self._mark_update_seen(cached)
                     if auto and cached.get("has_update"):
                         self._maybe_notify_update(cached)
                     return cached
@@ -1449,6 +1491,8 @@ class WebApp:
                     "update",
                 )
 
+            if mark_seen and info.get("has_update"):
+                self._mark_update_seen(info)
             if auto and info.get("has_update"):
                 self._maybe_notify_update(info)
             return info
@@ -1875,11 +1919,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/update/check":
                 is_auto = bool(payload.get("auto")) if isinstance(payload, dict) else False
+                # 页面进入与手动刷新/检查的结果用户已直接看到，不再触发推送，同时标记为已查看避免后台再补推
                 info = self.app.check_update(
                     payload,
                     silent=is_auto,
-                    auto=is_auto,
+                    auto=False,
                     allow_cached=is_auto,
+                    mark_seen=True,
                 )
                 self.send_json({"ok": True, **self.app.update_status(), "check": info})
                 return
