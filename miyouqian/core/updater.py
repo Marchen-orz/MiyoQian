@@ -42,6 +42,8 @@ DEFAULT_GITHUB_MIRRORS: tuple[str, ...] = (
     "https://hk.gh-proxy.org/",
 )
 
+PYPI_MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple"
+
 DOCKER_SOCKET_PATH = "/var/run/docker.sock"
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
 VERSION_MARKER_FILE = ".miyouqian_version.json"
@@ -902,50 +904,81 @@ def check_for_updates(
 # 执行更新：Git / 源码压缩包 / Docker 容器
 # ---------------------------------------------------------------------------
 
+def _run_install(cmd: list[str], project_root: pathlib.Path) -> tuple[bool, str]:
+    """执行依赖安装相关命令，返回（是否成功，错误信息）。"""
+    try:
+        res = subprocess.run(
+            cmd, cwd=str(project_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180.0
+        )
+    except subprocess.TimeoutExpired:
+        return False, "执行超时"
+    except OSError as exc:
+        return False, str(exc)
+    return res.returncode == 0, (res.stderr or res.stdout).strip()
+
+
+def _find_uv() -> str:
+    """查找 uv。systemd、cron 等启动的进程 PATH 里通常没有 ~/.local/bin，需要额外查找常见安装位置。"""
+    candidates = (
+        shutil.which("uv"),
+        # uv run 会把自身路径写进 UV 环境变量
+        shutil.which(os.environ.get("UV") or "uv"),
+        shutil.which("uv", path=os.path.dirname(sys.executable)),
+        shutil.which("uv", path=os.path.expanduser("~/.local/bin")),
+        shutil.which("uv", path=os.path.expanduser("~/.cargo/bin")),
+    )
+    return next((path for path in candidates if path), "")
+
+
+def _find_pip(project_root: pathlib.Path) -> list[str]:
+    """返回能给当前 Python 环境装包的 pip 命令；uv 创建的虚拟环境默认不带 pip，缺失时先补装。"""
+    pip = [sys.executable, "-m", "pip"]
+    if _run_install([*pip, "--version"], project_root)[0]:
+        return pip
+    _run_install([sys.executable, "-m", "ensurepip"], project_root)
+    if _run_install([*pip, "--version"], project_root)[0]:
+        return pip
+    # 系统的 pip3 要用 --python 指向当前环境（pip 22.3+），否则会装到系统 Python 里
+    for name in ("pip3", "pip"):
+        path = shutil.which(name)
+        if path and _run_install([path, "--python", sys.executable, "--version"], project_root)[0]:
+            return [path, "--python", sys.executable]
+    return []
+
+
 def _sync_dependencies(project_root: pathlib.Path, on_progress: ProgressCallback | None = None) -> str:
     """依赖文件变化时同步 Python 依赖。"""
     if on_progress:
         on_progress("检测到依赖变更，正在同步依赖…")
-    uv_bin = shutil.which("uv")
-    if uv_bin and (project_root / "uv.lock").is_file():
-        cmd = [uv_bin, "sync", "--frozen", "--no-dev"]
-        res = subprocess.run(cmd, cwd=str(project_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180.0)
-        if res.returncode == 0:
-            return "uv sync 完成"
+    uv_bin = _find_uv()
+    req_file = project_root / "requirements.txt"
+    mirror = ["--index-url", PYPI_MIRROR]
+    # uv sync 只会装到项目的 .venv，程序跑在别的环境里时要改用 pip 方式
+    in_project_venv = pathlib.Path(sys.prefix).resolve() == (project_root / ".venv").resolve()
+    if uv_bin and in_project_venv and (project_root / "uv.lock").is_file():
+        label, manual = "uv sync", "uv sync --frozen --no-dev"
         # 回退清华 PyPI 源：--frozen 会沿用 lock 里的 pypi.org 下载地址，镜像不生效，
         # 所以这里去掉 --frozen 让 uv 按镜像重写 lock（版本保持不变，lock 改动会被忽略并在下次更新前还原）
-        res2 = subprocess.run(
-            [uv_bin, "sync", "--no-dev", "--index-url", "https://pypi.tuna.tsinghua.edu.cn/simple"],
-            cwd=str(project_root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=180.0,
-        )
-        if res2.returncode == 0:
-            return "uv sync 完成（清华源）"
-        raise RuntimeError(f"uv sync 失败: {(res2.stderr or res.stderr).strip()[:300]}")
+        commands = [[uv_bin, "sync", "--frozen", "--no-dev"], [uv_bin, "sync", "--no-dev", *mirror]]
+    elif req_file.is_file():
+        label = "uv pip" if uv_bin else "pip"
+        installer = [uv_bin, "pip", "install", "--python", sys.executable] if uv_bin else []
+        if not installer:
+            pip = _find_pip(project_root)
+            installer = [*pip, "install"] if pip else []
+        manual = "uv sync --frozen --no-dev" if in_project_venv else "pip install -r requirements.txt"
+        install = [*installer, "-r", str(req_file)]
+        commands = [install, [*install, *mirror]] if installer else []
+    else:
+        return ""
 
-    req_file = project_root / "requirements.txt"
-    if req_file.is_file():
-        cmd = [sys.executable, "-m", "pip", "install", "-r", str(req_file)]
-        res = subprocess.run(cmd, cwd=str(project_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180.0)
-        if res.returncode == 0:
-            return "pip 依赖同步完成"
-        res2 = subprocess.run(
-            [*cmd, "-i", "https://pypi.tuna.tsinghua.edu.cn/simple"],
-            cwd=str(project_root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=180.0,
-        )
-        if res2.returncode == 0:
-            return "pip 依赖同步完成（清华源）"
-        raise RuntimeError(f"依赖安装失败: {(res2.stderr or res.stderr).strip()[:300]}")
-    return ""
+    error = "找不到可用的 uv 或 pip"
+    for index, command in enumerate(commands):
+        ok, message = _run_install(command, project_root)
+        if ok:
+            return f"{label} 依赖同步完成" + ("（清华源）" if index else "")
+        error = message or error
+    raise RuntimeError(f"代码已更新，但依赖安装失败，请在项目目录手动执行 `{manual}` 后重启: {error[:300]}")
 
 
 def apply_git_update(
