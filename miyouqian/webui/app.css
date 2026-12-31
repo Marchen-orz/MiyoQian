@@ -3345,9 +3345,13 @@ a.star-modal-cta svg {
 }
 
 .shop-dialog-feedback {
-  color: var(--danger);
+  color: var(--primary-strong);
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+
+.shop-dialog-feedback.is-error {
+  color: var(--danger);
 }
 
 .shop-dialog-feedback:empty {

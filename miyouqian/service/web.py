@@ -1886,6 +1886,13 @@ def first_query(query: dict[str, list[str]], key: str, default: str = "") -> str
     return values[0]
 
 
+CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
+
+class _ClientDisconnected(Exception):
+    """客户端在服务端读写 HTTP 连接期间主动断开。"""
+
+
 class Handler(BaseHTTPRequestHandler):
     app: WebApp
 
@@ -2115,6 +2122,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True, **self.app.verify_shop_login(stuids)})
                 return
             self.send_error_json("接口不存在", HTTPStatus.NOT_FOUND)
+        except _ClientDisconnected:
+            return
         except AigisRequired as exc:
             self.send_json(
                 {
@@ -2158,30 +2167,41 @@ class Handler(BaseHTTPRequestHandler):
                 if script_path.exists():
                     mtime = int(script_path.stat().st_mtime)
                     html_content = html_content.replace(f'src="/{script}"', f'src="/{script}?v={mtime}"')
+            css_path = WEB_ROOT / "app.css"
+            if css_path.exists():
+                css_mtime = int(css_path.stat().st_mtime)
+                html_content = html_content.replace('href="/app.css"', f'href="/app.css?v={css_mtime}"')
             data = html_content.encode("utf-8")
 
         # ETag 取最终发出的内容：HTML 里注入了脚本版本号，只看 HTML 文件本身会让旧页面一直 304
         etag = f'"{hashlib.sha1(data).hexdigest()[:16]}"'
 
-        # 检查 If-None-Match 头
-        if self.headers.get("If-None-Match") == etag:
-            self.send_response(HTTPStatus.NOT_MODIFIED)
-            self.end_headers()
-            return
+        try:
+            # 检查 If-None-Match 头
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(HTTPStatus.NOT_MODIFIED)
+                self.end_headers()
+                return
 
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", f"{content_type}; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("ETag", etag)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("ETag", etag)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
 
     def read_json(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length") or "0")
         if length <= 0:
             return {}
-        raw = self.rfile.read(length).decode("utf-8")
+        try:
+            raw = self.rfile.read(length).decode("utf-8")
+        except CLIENT_DISCONNECT_ERRORS as exc:
+            self.close_connection = True
+            raise _ClientDisconnected from exc
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("请求体必须是 JSON 对象")
@@ -2189,15 +2209,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_json(self, data: dict[str, Any], status: HTTPStatus = HTTPStatus.OK, set_cookie: str = "") -> None:
         raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(raw)))
-        if set_cookie:
-            # 7 天过期 (7 * 24 * 60 * 60 = 604800 秒)
-            self.send_header("Set-Cookie", f"{AUTH_COOKIE}={set_cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800")
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(raw)))
+            if set_cookie:
+                # 7 天过期 (7 * 24 * 60 * 60 = 604800 秒)
+                self.send_header("Set-Cookie", f"{AUTH_COOKIE}={set_cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800")
+            self.end_headers()
+            self.wfile.write(raw)
+        except CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
 
     def send_error_json(self, message: str, status: HTTPStatus) -> None:
         self.send_json({"ok": False, "error": message}, status=status)
@@ -2248,11 +2271,21 @@ def serve(config_path: pathlib.Path, host: str, port: int) -> None:
             subprocess.Popen([sys.executable, *sys.argv], close_fds=True)
 
 
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    """忽略客户端主动断开连接时的 socket 异常，避免扫描器或浏览器取消请求刷屏报错。"""
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, CLIENT_DISCONNECT_ERRORS):
+            return
+        super().handle_error(request, client_address)
+
+
 def create_server(host: str, port: int) -> tuple[ThreadingHTTPServer, int]:
     last_error: OSError | None = None
     for candidate in range(port, port + 30):
         try:
-            return ThreadingHTTPServer((host, candidate), Handler), candidate
+            return QuietThreadingHTTPServer((host, candidate), Handler), candidate
         except OSError as exc:
             last_error = exc
             if getattr(exc, "winerror", None) not in (10013, 10048):

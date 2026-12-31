@@ -421,17 +421,18 @@ function shopDialog(title, content, confirmText, onConfirm, setup = null) {
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     });
     const submit = overlay.querySelector("[data-modal-confirm]");
-    overlay.querySelector(".shop-dialog").addEventListener("change", () => { if (!busy) overlay.querySelector(".shop-dialog-feedback").textContent = ""; });
+    const feedback = overlay.querySelector(".shop-dialog-feedback");
+    overlay.querySelector(".shop-dialog").addEventListener("change", () => { if (!busy) { feedback.textContent = ""; feedback.classList.remove("is-error"); } });
     submit.addEventListener("click", async () => {
       if (busy) return;
       busy = true; submit.disabled = true;
-      const feedback = overlay.querySelector(".shop-dialog-feedback");
+      feedback.classList.remove("is-error");
       feedback.textContent = "正在处理…";
       try {
         const result = await onConfirm(overlay, feedback);
         busy = false;
         finish(result);
-      } catch (error) { feedback.textContent = error.message; busy = false; submit.disabled = false; }
+      } catch (error) { feedback.classList.add("is-error"); feedback.textContent = error.message; busy = false; submit.disabled = false; }
     });
     overlay.querySelector("input, select, [data-modal-confirm]")?.focus();
     if (setup) setup(overlay);
@@ -729,7 +730,8 @@ async function editShopPlan(id) {
     // 账号变化要重新读取地址或角色，期间锁住表单；失败时草稿不变，下拉框回到原账号。
     const load = async (action) => {
       busy = true; render();
-      try { await action(); } catch (error) { feedback.textContent = error.message; }
+      feedback.classList.remove("is-error"); feedback.textContent = "";
+      try { await action(); } catch (error) { feedback.classList.add("is-error"); feedback.textContent = error.message; }
       busy = false; render("account");
     };
     box.addEventListener("change", (event) => {
