@@ -494,7 +494,15 @@ async function addShopPlans(goods) {
       try { await autoSaveConfig(); }
       catch (error) { const ids = new Set(unique.map((p) => p.id)); config.shop_exchange.plans = shopPlans().filter((p) => !ids.has(p.id)); throw error; }
     }
-    return { added: unique.length, skipped, errors };
+    let verify = [];
+    if (unique.length) {
+      const stuids = [...new Set(unique.map((p) => String(p.account_stuid || "")).filter(Boolean))];
+      try {
+        const response = await api("/api/shop/verify-login", { method: "POST", body: JSON.stringify({ stuids }) });
+        verify = Array.isArray(response.results) ? response.results : [];
+      } catch { verify = []; }
+    }
+    return { added: unique.length, skipped, errors, verify };
   }, (overlay) => {
     choices.forEach(async ({ index }) => {
       const label = overlay.querySelector(`[data-balance="${index}"]`);
@@ -507,7 +515,9 @@ async function addShopPlans(goods) {
   });
   if (!result) return;
   renderShopPlans();
-  const message = `已添加 ${result.added} 项，跳过重复 ${result.skipped} 项${result.errors.length ? `，失败 ${result.errors.length} 项：${result.errors.join("；")}` : ""}${config.shop_exchange.enable ? "" : "。自动兑换总开关已关闭，请按需开启"}`;
+  const verifyFailed = (result.verify || []).filter((item) => item && item.ok === false);
+  const verifyNote = verifyFailed.length ? `。登录态校验：${verifyFailed.map((item) => `${item.name || item.stuid} ${item.message || "登录态已失效"}`).join("；")}` : "";
+  const message = `已添加 ${result.added} 项，跳过重复 ${result.skipped} 项${result.errors.length ? `，失败 ${result.errors.length} 项：${result.errors.join("；")}` : ""}${config.shop_exchange.enable ? "" : "。自动兑换总开关已关闭，请按需开启"}${verifyNote}`;
   showToast(message);
 }
 async function exchangeGoodNow(good) {
