@@ -18,6 +18,10 @@ RunPlanFn = Callable[[str], None]
 
 PRECISE_WAIT_SECONDS = 180
 CHECK_INTERVAL_SECONDS = 0.1
+# 开抢前自动预检登录态与预热 cookie_token 的提前量（12 小时前巡检一次，1 小时前预热一次）
+PRECHECK_LEAD_SECONDS = (12 * 3600, 3600)
+# 距离开抢不足该秒数时不再执行预检，避免拖慢开抢首枪
+PRECHECK_MIN_REMAINING_SECONDS = 30
 
 # 线程所处的阶段，界面用来解释「为什么还没动静」
 PHASE_WAITING = "waiting"
@@ -28,10 +32,17 @@ PHASE_PRECISE = "precise"
 class ExchangeScheduler:
     """计划一律用 id 标识：下标会随删除、排序变化，正在执行的计划不能因此串号。"""
 
-    def __init__(self, config: dict[str, Any], run_plan_fn: RunPlanFn, log_fn: LogFn) -> None:
+    def __init__(
+        self,
+        config: dict[str, Any],
+        run_plan_fn: RunPlanFn,
+        log_fn: LogFn,
+        precheck_fn: RunPlanFn | None = None,
+    ) -> None:
         self.config = config
         self.run_plan_fn = run_plan_fn
         self.log = log_fn
+        self.precheck_fn = precheck_fn
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._workers: dict[str, PlanWorker] = {}
@@ -154,7 +165,15 @@ class ExchangeScheduler:
                 self._workers[key].update(index, plan)
             for key in to_add:
                 index, plan, exchange_at = desired[key]
-                worker = PlanWorker(index, plan, exchange_at, key, self._run_worker_plan, self.log)
+                worker = PlanWorker(
+                    index,
+                    plan,
+                    exchange_at,
+                    key,
+                    self._run_worker_plan,
+                    self.log,
+                    precheck_fn=self._run_worker_precheck if self.precheck_fn is not None else None,
+                )
                 self._workers[key] = worker
                 new_workers[key] = worker
 
@@ -184,6 +203,14 @@ class ExchangeScheduler:
             if worker.is_current_thread(current_thread):
                 continue
             worker.join(timeout=1)
+
+    def _run_worker_precheck(self, plan_id: str) -> None:
+        if self.precheck_fn is None:
+            return
+        try:
+            self.precheck_fn(plan_id)
+        except Exception as exc:
+            self.log(f"商品兑换计划 {plan_id} 开抢前预检异常: {exc}")
 
     def _run_worker_plan(self, plan_id: str) -> None:
         # begin / end 由 run_plan_fn 自己负责：它要在写完结果、发推送之前就结束进度
@@ -238,6 +265,7 @@ class PlanWorker:
         attempt_key: str,
         run_fn: RunPlanFn,
         log_fn: LogFn,
+        precheck_fn: RunPlanFn | None = None,
     ) -> None:
         self.index = index  # 只用于日志里的序号，执行靠 plan_id
         self.plan = plan
@@ -246,6 +274,7 @@ class PlanWorker:
         self.attempt_key = attempt_key
         self.run_fn = run_fn
         self.log = log_fn
+        self.precheck_fn = precheck_fn
         self.phase = PHASE_WAITING
         self._stop = threading.Event()
         self._thread = threading.Thread(
@@ -281,6 +310,23 @@ class PlanWorker:
         prewarm_at = max(self.exchange_at - PRECISE_WAIT_SECONDS, 0)
         self.log(f"商品兑换计划线程已创建: {goods_name}，目标时间 {target_text}")
         self.phase = PHASE_WAITING
+        if self.precheck_fn is not None:
+            checkpoints = sorted(
+                {self.exchange_at - lead for lead in PRECHECK_LEAD_SECONDS if lead > PRECISE_WAIT_SECONDS}
+            )
+            for idx, checkpoint in enumerate(checkpoints):
+                is_last = idx == len(checkpoints) - 1
+                current = now()
+                if checkpoint > current:
+                    if not wait_until(checkpoint, self._stop, now):
+                        return
+                elif not is_last:
+                    # 错过较早的巡检点（如 12 小时前）不再补跑，留给临近开抢前的预热点执行
+                    continue
+                if self._stop.is_set():
+                    return
+                if self.exchange_at - now() > PRECHECK_MIN_REMAINING_SECONDS:
+                    self.precheck_fn(self.plan_id)
         if not wait_until(prewarm_at, self._stop, now):
             return
         self.phase = PHASE_CALIBRATING

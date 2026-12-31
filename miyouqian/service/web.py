@@ -82,6 +82,8 @@ UPDATE_PAGE_CHECK_COOLDOWN_SECONDS = 30.0
 
 # 兑换计划登录态校验：米游社换票接口明确表示登录态失效的 retcode
 SHOP_LOGIN_INVALID_RE = re.compile(r"retcode=(-100|-3003|-3239)\b")
+# 同一账号多个计划同时开抢（或刚添加完计划）时，开抢前预检的去重冷却窗口
+SHOP_PRECHECK_COOLDOWN_SECONDS = 10 * 60.0
 
 # ---------------------------------------------------------------------------
 # 密码认证工具
@@ -140,6 +142,7 @@ class WebApp:
             self.config,
             self.run_shop_exchange_plan,
             lambda message: self.log(message, "exchange"),
+            precheck_fn=self.precheck_shop_plan_login,
         )
         self._sessions: dict[str, float] = {}
         # uid -> (过期时间, 头像地址)，空地址表示这次没取到
@@ -149,6 +152,8 @@ class WebApp:
         self._update_thread: threading.Thread | None = None
         self._update_check_lock = threading.Lock()
         self._shop_login_check_lock = threading.Lock()
+        # stuid -> (monotonic_ts, stoken_hash, ok, invalid, message)
+        self._shop_precheck_recent: dict[str, tuple[float, str, bool, bool, str]] = {}
         self._last_update_check_monotonic = 0.0
         self._next_update_check_monotonic = 0.0
         self._update_last_logged_commit = ""
@@ -649,6 +654,30 @@ class WebApp:
             )
             return result
 
+    @staticmethod
+    def _stoken_fingerprint(stoken: str) -> str:
+        cleaned = str(stoken or "").strip()
+        return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16] if cleaned else "missing"
+
+    @staticmethod
+    def _prune_shop_login_state(state: dict[str, Any], today: str) -> dict[str, Any]:
+        pruned: dict[str, Any] = {}
+        for key, value in state.items():
+            if not isinstance(value, dict):
+                continue
+            entry: dict[str, Any] = {}
+            if value.get("date") == today and value.get("ok") is True and value.get("stoken_hash"):
+                entry["date"] = today
+                entry["ok"] = True
+                entry["stoken_hash"] = str(value.get("stoken_hash") or "")
+                entry["checked_at"] = str(value.get("checked_at") or "")
+            if value.get("alerted_date") == today and value.get("alerted_stoken_hash"):
+                entry["alerted_date"] = today
+                entry["alerted_stoken_hash"] = str(value.get("alerted_stoken_hash") or "")
+            if entry:
+                pruned[key] = entry
+        return pruned
+
     def verify_shop_login(self, stuids: list[Any]) -> dict[str, Any]:
         """添加兑换计划后校验账号登录态：用 stoken 换票并回写新 cookie，同一有效凭证一天只校验一次。"""
         wanted: list[str] = []
@@ -666,12 +695,8 @@ class WebApp:
                 device = copy.deepcopy(self.config.get("device") or {})
                 path = shop_login_check_state_path(self.config_path, self.config)
             state = self._load_shop_login_state(path)
-            cache = {
-                key: value
-                for key, value in state.items()
-                if isinstance(value, dict) and value.get("date") == today and value.get("ok") is True
-            }
-            changed = len(cache) != len(state)
+            cache = self._prune_shop_login_state(state, today)
+            changed = cache != state
 
             results: list[dict[str, Any]] = []
             for stuid in wanted:
@@ -679,12 +704,14 @@ class WebApp:
                 account = accounts[index] if index is not None else None
                 name = display_account_name(account) if isinstance(account, dict) else stuid
                 stoken = str(account.get("stoken") or "").strip() if isinstance(account, dict) else ""
-                stoken_hash = hashlib.sha256(stoken.encode("utf-8")).hexdigest()[:16] if stoken else ""
+                stoken_hash = self._stoken_fingerprint(stoken)
                 cached = cache.get(stuid)
                 if (
                     isinstance(account, dict)
-                    and cached is not None
-                    and stoken_hash
+                    and isinstance(cached, dict)
+                    and cached.get("ok") is True
+                    and cached.get("date") == today
+                    and stoken
                     and cached.get("stoken_hash") == stoken_hash
                 ):
                     results.append({
@@ -696,9 +723,9 @@ class WebApp:
                     })
                     continue
                 if isinstance(account, dict):
-                    ok, message = self._check_shop_login(account, device)
+                    ok, invalid, message = self._check_shop_login(account, device)
                 else:
-                    ok, message = False, "未找到该账号"
+                    ok, invalid, message = False, False, "未找到该账号"
                 if ok:
                     cache[stuid] = {
                         "date": today,
@@ -706,8 +733,16 @@ class WebApp:
                         "stoken_hash": stoken_hash,
                         "checked_at": datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S"),
                     }
+                    self._shop_precheck_recent[stuid] = (time.monotonic(), stoken_hash, True, False, "")
                     changed = True
-                elif cache.pop(stuid, None) is not None:
+                elif isinstance(cached, dict) and cached.get("ok") is True:
+                    if cached.get("alerted_date") == today and cached.get("alerted_stoken_hash"):
+                        cache[stuid] = {
+                            "alerted_date": cached["alerted_date"],
+                            "alerted_stoken_hash": cached["alerted_stoken_hash"],
+                        }
+                    else:
+                        cache.pop(stuid, None)
                     changed = True
                 results.append({"stuid": stuid, "name": name, "skipped": False, "ok": ok, "message": message})
                 self.log(
@@ -718,13 +753,125 @@ class WebApp:
                 self._save_shop_login_state(path, cache)
             return {"results": results}
 
-    def _check_shop_login(self, account: dict[str, Any], device: dict[str, Any]) -> tuple[bool, str]:
+    def precheck_shop_plan_login(self, plan_id: str) -> dict[str, Any]:
+        """定时兑换开抢前自动预检登录态并预热 cookie_token_v2；仅在确认登录失效时推送提醒。"""
+        with self._shop_login_check_lock:
+            with self.lock:
+                shop = self.config.get("shop_exchange") or {}
+                live = find_shop_plan(self.config, plan_id)
+                if not shop.get("enable") or live is None or live.get("enable") is False or live.get("auto") is False:
+                    return {"skipped": True, "ok": True, "reason": "plan_inactive"}
+                plan = copy.deepcopy(live)
+                accounts = copy.deepcopy(self.config.get("accounts") or [])
+                device = copy.deepcopy(self.config.get("device") or {})
+                path = shop_login_check_state_path(self.config_path, self.config)
+
+            stuid = str(plan.get("account_stuid") or "").strip()
+            index = find_account_index_by_stuid(accounts, stuid) if stuid else None
+            if index is None and not stuid:
+                raw_idx = int(plan.get("account_index") or 0)
+                if 0 <= raw_idx < len(accounts) and account_region(accounts[raw_idx]) == REGION_CN:
+                    index = raw_idx
+                    stuid = str(accounts[index].get("stuid") or "").strip()
+            if index is None:
+                return {"skipped": True, "ok": False, "reason": "account_missing"}
+
+            account = accounts[index]
+            name = display_account_name(account)
+            goods_name = str(plan.get("goods_name") or plan.get("goods_id") or "未知商品")
+            exchange_at = int(plan.get("exchange_at") or 0)
+            stoken = str(account.get("stoken") or "").strip()
+            stoken_hash = self._stoken_fingerprint(stoken)
+            now_mono = time.monotonic()
+            today = datetime.now(BJT).strftime("%Y-%m-%d")
+
+            # 同一账号多个计划同时间点开抢（或刚刚添加计划刚校验完）时，冷却窗口内复用结果不重复换票
+            recent = self._shop_precheck_recent.get(stuid)
+            if (
+                recent is not None
+                and now_mono - recent[0] < SHOP_PRECHECK_COOLDOWN_SECONDS
+                and recent[1] == stoken_hash
+            ):
+                return {"skipped": True, "ok": recent[2], "invalid": recent[3], "message": recent[4]}
+
+            ok, invalid, message = self._check_shop_login(account, device)
+            self._shop_precheck_recent[stuid] = (now_mono, stoken_hash, ok, invalid, message)
+
+            state = self._load_shop_login_state(path)
+            cache = self._prune_shop_login_state(state, today)
+            changed = cache != state
+
+            if ok:
+                cache[stuid] = {
+                    "date": today,
+                    "ok": True,
+                    "stoken_hash": stoken_hash,
+                    "checked_at": datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S"),
+                }
+                changed = True
+                self.log(f"兑换前登录态预检与凭证预热完成: {name}（{goods_name}）", "exchange")
+            else:
+                existing = cache.get(stuid)
+                if isinstance(existing, dict) and existing.get("ok") is True:
+                    if existing.get("alerted_date") == today and existing.get("alerted_stoken_hash"):
+                        cache[stuid] = {
+                            "alerted_date": existing["alerted_date"],
+                            "alerted_stoken_hash": existing["alerted_stoken_hash"],
+                        }
+                    else:
+                        cache.pop(stuid, None)
+                    changed = True
+                self.log(f"兑换前登录态预检未通过: {name}（{goods_name}），{message}", "exchange")
+                if invalid:
+                    current_entry = cache.get(stuid)
+                    already_alerted = (
+                        isinstance(current_entry, dict)
+                        and current_entry.get("alerted_date") == today
+                        and current_entry.get("alerted_stoken_hash") == stoken_hash
+                    )
+                    if not already_alerted:
+                        push_result = self._send_shop_login_invalid_push(name, goods_name, exchange_at, message)
+                        if push_result and "成功" in push_result:
+                            cache[stuid] = {
+                                "alerted_date": today,
+                                "alerted_stoken_hash": stoken_hash,
+                            }
+                            changed = True
+
+            if changed:
+                self._save_shop_login_state(path, cache)
+            return {"skipped": False, "ok": ok, "invalid": invalid, "message": message}
+
+    def _send_shop_login_invalid_push(
+        self, account_name: str, goods_name: str, exchange_at: int, message: str
+    ) -> str:
+        with self.lock:
+            config = copy.deepcopy(self.config)
+        when_text = datetime.fromtimestamp(exchange_at, BJT).strftime("%Y-%m-%d %H:%M:%S") if exchange_at else "未知时间"
+        title = "米游签兑换前登录态失效提醒"
+        body = (
+            f"账号：{account_name}\n"
+            f"待兑换商品：{goods_name}\n"
+            f"计划时间：{when_text}（北京时间）\n"
+            f"原因：{message}\n\n"
+            "请尽快打开米游签 Web 控制台重新登录该账号，以免影响定时兑换。"
+        )
+        try:
+            result = send_push(config, title, body, success=False)
+            if result:
+                self.log(f"兑换前登录态失效推送: {result}", "exchange")
+            return result
+        except Exception as exc:
+            self.log(f"兑换前登录态失效推送失败: {exc}", "exchange")
+            return ""
+
+    def _check_shop_login(self, account: dict[str, Any], device: dict[str, Any]) -> tuple[bool, bool, str]:
         cookie_before = str(account.get("cookie") or "")
         stoken = str(account.get("stoken") or "").strip()
         mid = str(account.get("mid") or cookies.guess_mid(cookie_before) or "").strip()
         uid = str(account.get("stuid") or cookies.guess_uid(cookie_before) or "").strip()
         if not stoken.startswith("v2_") or not mid or not uid:
-            return False, "登录态已失效，请重新登录米游社账号"
+            return False, True, "登录态已失效，请重新登录米游社账号"
         try:
             with ApiClient(timeout=15.0) as client:
                 tokens = PassportLogin(client, device).get_additional_tokens(stoken, mid)
@@ -732,12 +879,12 @@ class WebApp:
             detail = str(exc)
             self.log(f"兑换计划登录态校验请求异常: {type(exc).__name__}: {detail}", "exchange")
             if SHOP_LOGIN_INVALID_RE.search(detail) or "登录状态失效" in detail:
-                return False, "登录态已失效，请重新登录米游社账号"
-            return False, "登录态校验失败，请稍后重试"
+                return False, True, "登录态已失效，请重新登录米游社账号"
+            return False, False, "登录态校验失败，请稍后重试"
         if isinstance(tokens, dict) and tokens.get("ltoken") and tokens.get("cookie_token"):
             account["cookie"] = cookies.build_cookie(uid, mid, tokens["ltoken"], tokens["cookie_token"])
             self._keep_refreshed_cookie(account, cookie_before)
-        return True, ""
+        return True, False, ""
 
     def _load_shop_login_state(self, path: pathlib.Path) -> dict[str, Any]:
         if not path.is_file():
