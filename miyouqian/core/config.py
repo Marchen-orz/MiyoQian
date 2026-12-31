@@ -787,6 +787,12 @@ def update_notify_state_path(config_path: str | pathlib.Path, config: dict[str, 
     return data_dir / "update_notify_state.json"
 
 
+def shop_login_check_state_path(config_path: str | pathlib.Path, config: dict[str, Any]) -> pathlib.Path:
+    storage = config.get("storage", {})
+    data_dir = resolve_storage_path(config_path, str(storage.get("data_dir") or "data"))
+    return data_dir / "shop_login_check_state.json"
+
+
 def log_path(config_path: str | pathlib.Path, config: dict[str, Any]) -> pathlib.Path:
     storage = config.get("storage", {})
     log_dir = resolve_storage_path(config_path, str(storage.get("log_dir") or "logs"))

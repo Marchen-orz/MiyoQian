@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import qrcode
 
-from ..auth.login import AigisRequired, CaptchaLogin, QRLogin, _QrRefreshed
+from ..auth.login import AigisRequired, CaptchaLogin, PassportLogin, QRLogin, _QrRefreshed
 from ..core import cookies
 from ..core import device as devicelib
 from ..core import updater as updaterlib
@@ -42,6 +42,7 @@ from ..core.config import (
     preserve_account_cloud_tokens,
     preserve_shop_plan_runtime,
     save_config,
+    shop_login_check_state_path,
     update_notify_state_path,
     validate_unique_account_uids,
 )
@@ -642,6 +643,94 @@ class WebApp:
                 "exchange",
             )
             return result
+
+    def verify_shop_login(self, stuids: list[Any]) -> dict[str, Any]:
+        """添加兑换计划后校验账号登录态：用 stoken 换票，同一账号一天只校验一次。"""
+        wanted: list[str] = []
+        for item in stuids if isinstance(stuids, list) else []:
+            stuid = str(item or "").strip()
+            if stuid and stuid not in wanted:
+                wanted.append(stuid)
+        if not wanted:
+            return {"results": []}
+
+        today = datetime.now(BJT).strftime("%Y-%m-%d")
+        with self.lock:
+            accounts = copy.deepcopy(self.config.get("accounts") or [])
+            device = copy.deepcopy(self.config.get("device") or {})
+            path = shop_login_check_state_path(self.config_path, self.config)
+        state = self._load_shop_login_state(path)
+        cache = {key: value for key, value in state.items() if isinstance(value, dict) and value.get("date") == today}
+
+        results: list[dict[str, Any]] = []
+        changed = False
+        for stuid in wanted:
+            account = next((item for item in accounts if str(item.get("stuid") or "") == stuid), None)
+            name = display_account_name(account) if isinstance(account, dict) else stuid
+            cached = cache.get(stuid)
+            if cached is not None:
+                results.append({
+                    "stuid": stuid,
+                    "name": name,
+                    "skipped": True,
+                    "ok": bool(cached.get("ok")),
+                    "message": str(cached.get("message") or ""),
+                })
+                continue
+            if isinstance(account, dict):
+                ok, message = self._check_shop_login(account, device)
+            else:
+                ok, message = False, "未找到该账号"
+            cache[stuid] = {
+                "date": today,
+                "ok": ok,
+                "message": message,
+                "checked_at": datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            changed = True
+            results.append({"stuid": stuid, "name": name, "skipped": False, "ok": ok, "message": message})
+            self.log(
+                f"兑换计划登录态校验: {name} {'有效' if ok else '未通过'}" + (f"（{message}）" if message else ""),
+                "exchange",
+            )
+        if changed:
+            self._save_shop_login_state(path, cache)
+        return {"results": results}
+
+    def _check_shop_login(self, account: dict[str, Any], device: dict[str, Any]) -> tuple[bool, str]:
+        cookie = str(account.get("cookie") or "")
+        stoken = str(account.get("stoken") or "").strip()
+        mid = str(account.get("mid") or cookies.guess_mid(cookie) or "").strip()
+        if not stoken.startswith("v2_") or not mid:
+            return False, "登录态已失效，请重新登录米游社账号"
+        try:
+            with ApiClient(timeout=15.0) as client:
+                PassportLogin(client, device).get_additional_tokens(stoken, mid)
+        except Exception as exc:
+            detail = str(exc)
+            self.log(f"兑换计划登录态校验请求异常: {type(exc).__name__}: {detail}", "exchange")
+            if any(code in detail for code in ("retcode=-100", "retcode=-3003", "retcode=-3239", "登录状态失效")):
+                return False, "登录态已失效，请重新登录米游社账号"
+            return False, "登录态校验失败，请稍后重试"
+        return True, ""
+
+    def _load_shop_login_state(self, path: pathlib.Path) -> dict[str, Any]:
+        if not path.is_file():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(key): value for key, value in data.items() if isinstance(value, dict)}
+        except Exception:
+            pass
+        return {}
+
+    def _save_shop_login_state(self, path: pathlib.Path, state: dict[str, Any]) -> None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as exc:
+            self.log(f"兑换计划登录态校验记录保存失败: {exc}", "exchange")
 
     def shop_exchange_once(self, plan: dict[str, Any], on_progress: Callable[[int, str], None] | None = None) -> dict[str, Any]:
         account = self._account_by_index(self._plan_account_index(plan))
@@ -2018,6 +2107,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(plan, dict):
                     raise ValueError("兑换计划必须是 JSON 对象")
                 self.send_json({"ok": True, "result": self.app.shop_exchange_adhoc(plan)})
+                return
+            if path == "/api/shop/verify-login":
+                stuids = payload.get("stuids")
+                if not isinstance(stuids, list):
+                    raise ValueError("stuids 必须是数组")
+                self.send_json({"ok": True, **self.app.verify_shop_login(stuids)})
                 return
             self.send_error_json("接口不存在", HTTPStatus.NOT_FOUND)
         except AigisRequired as exc:
