@@ -11,6 +11,7 @@ import json
 import mimetypes
 import os
 import pathlib
+import re
 import secrets
 import subprocess
 import sys
@@ -79,6 +80,9 @@ UPDATE_STARTUP_DELAY_SECONDS = 2.0
 UPDATE_RETRY_ON_ERROR_SECONDS = 15 * 60
 UPDATE_PAGE_CHECK_COOLDOWN_SECONDS = 30.0
 
+# 兑换计划登录态校验：米游社换票接口明确表示登录态失效的 retcode
+SHOP_LOGIN_INVALID_RE = re.compile(r"retcode=(-100|-3003|-3239)\b")
+
 # ---------------------------------------------------------------------------
 # 密码认证工具
 # ---------------------------------------------------------------------------
@@ -144,6 +148,7 @@ class WebApp:
         self._update_wake = threading.Event()
         self._update_thread: threading.Thread | None = None
         self._update_check_lock = threading.Lock()
+        self._shop_login_check_lock = threading.Lock()
         self._last_update_check_monotonic = 0.0
         self._next_update_check_monotonic = 0.0
         self._update_last_logged_commit = ""
@@ -645,7 +650,7 @@ class WebApp:
             return result
 
     def verify_shop_login(self, stuids: list[Any]) -> dict[str, Any]:
-        """添加兑换计划后校验账号登录态：用 stoken 换票，同一账号一天只校验一次。"""
+        """添加兑换计划后校验账号登录态：用 stoken 换票并回写新 cookie，同一有效凭证一天只校验一次。"""
         wanted: list[str] = []
         for item in stuids if isinstance(stuids, list) else []:
             stuid = str(item or "").strip()
@@ -654,64 +659,84 @@ class WebApp:
         if not wanted:
             return {"results": []}
 
-        today = datetime.now(BJT).strftime("%Y-%m-%d")
-        with self.lock:
-            accounts = copy.deepcopy(self.config.get("accounts") or [])
-            device = copy.deepcopy(self.config.get("device") or {})
-            path = shop_login_check_state_path(self.config_path, self.config)
-        state = self._load_shop_login_state(path)
-        cache = {key: value for key, value in state.items() if isinstance(value, dict) and value.get("date") == today}
-
-        results: list[dict[str, Any]] = []
-        changed = False
-        for stuid in wanted:
-            account = next((item for item in accounts if str(item.get("stuid") or "") == stuid), None)
-            name = display_account_name(account) if isinstance(account, dict) else stuid
-            cached = cache.get(stuid)
-            if cached is not None:
-                results.append({
-                    "stuid": stuid,
-                    "name": name,
-                    "skipped": True,
-                    "ok": bool(cached.get("ok")),
-                    "message": str(cached.get("message") or ""),
-                })
-                continue
-            if isinstance(account, dict):
-                ok, message = self._check_shop_login(account, device)
-            else:
-                ok, message = False, "未找到该账号"
-            cache[stuid] = {
-                "date": today,
-                "ok": ok,
-                "message": message,
-                "checked_at": datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S"),
+        with self._shop_login_check_lock:
+            today = datetime.now(BJT).strftime("%Y-%m-%d")
+            with self.lock:
+                accounts = copy.deepcopy(self.config.get("accounts") or [])
+                device = copy.deepcopy(self.config.get("device") or {})
+                path = shop_login_check_state_path(self.config_path, self.config)
+            state = self._load_shop_login_state(path)
+            cache = {
+                key: value
+                for key, value in state.items()
+                if isinstance(value, dict) and value.get("date") == today and value.get("ok") is True
             }
-            changed = True
-            results.append({"stuid": stuid, "name": name, "skipped": False, "ok": ok, "message": message})
-            self.log(
-                f"兑换计划登录态校验: {name} {'有效' if ok else '未通过'}" + (f"（{message}）" if message else ""),
-                "exchange",
-            )
-        if changed:
-            self._save_shop_login_state(path, cache)
-        return {"results": results}
+            changed = len(cache) != len(state)
+
+            results: list[dict[str, Any]] = []
+            for stuid in wanted:
+                index = find_account_index_by_stuid(accounts, stuid)
+                account = accounts[index] if index is not None else None
+                name = display_account_name(account) if isinstance(account, dict) else stuid
+                stoken = str(account.get("stoken") or "").strip() if isinstance(account, dict) else ""
+                stoken_hash = hashlib.sha256(stoken.encode("utf-8")).hexdigest()[:16] if stoken else ""
+                cached = cache.get(stuid)
+                if (
+                    isinstance(account, dict)
+                    and cached is not None
+                    and stoken_hash
+                    and cached.get("stoken_hash") == stoken_hash
+                ):
+                    results.append({
+                        "stuid": stuid,
+                        "name": name,
+                        "skipped": True,
+                        "ok": True,
+                        "message": "",
+                    })
+                    continue
+                if isinstance(account, dict):
+                    ok, message = self._check_shop_login(account, device)
+                else:
+                    ok, message = False, "未找到该账号"
+                if ok:
+                    cache[stuid] = {
+                        "date": today,
+                        "ok": True,
+                        "stoken_hash": stoken_hash,
+                        "checked_at": datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                    changed = True
+                elif cache.pop(stuid, None) is not None:
+                    changed = True
+                results.append({"stuid": stuid, "name": name, "skipped": False, "ok": ok, "message": message})
+                self.log(
+                    f"兑换计划登录态校验: {name} {'有效' if ok else '未通过'}" + (f"（{message}）" if message else ""),
+                    "exchange",
+                )
+            if changed:
+                self._save_shop_login_state(path, cache)
+            return {"results": results}
 
     def _check_shop_login(self, account: dict[str, Any], device: dict[str, Any]) -> tuple[bool, str]:
-        cookie = str(account.get("cookie") or "")
+        cookie_before = str(account.get("cookie") or "")
         stoken = str(account.get("stoken") or "").strip()
-        mid = str(account.get("mid") or cookies.guess_mid(cookie) or "").strip()
-        if not stoken.startswith("v2_") or not mid:
+        mid = str(account.get("mid") or cookies.guess_mid(cookie_before) or "").strip()
+        uid = str(account.get("stuid") or cookies.guess_uid(cookie_before) or "").strip()
+        if not stoken.startswith("v2_") or not mid or not uid:
             return False, "登录态已失效，请重新登录米游社账号"
         try:
             with ApiClient(timeout=15.0) as client:
-                PassportLogin(client, device).get_additional_tokens(stoken, mid)
+                tokens = PassportLogin(client, device).get_additional_tokens(stoken, mid)
         except Exception as exc:
             detail = str(exc)
             self.log(f"兑换计划登录态校验请求异常: {type(exc).__name__}: {detail}", "exchange")
-            if any(code in detail for code in ("retcode=-100", "retcode=-3003", "retcode=-3239", "登录状态失效")):
+            if SHOP_LOGIN_INVALID_RE.search(detail) or "登录状态失效" in detail:
                 return False, "登录态已失效，请重新登录米游社账号"
             return False, "登录态校验失败，请稍后重试"
+        if isinstance(tokens, dict) and tokens.get("ltoken") and tokens.get("cookie_token"):
+            account["cookie"] = cookies.build_cookie(uid, mid, tokens["ltoken"], tokens["cookie_token"])
+            self._keep_refreshed_cookie(account, cookie_before)
         return True, ""
 
     def _load_shop_login_state(self, path: pathlib.Path) -> dict[str, Any]:

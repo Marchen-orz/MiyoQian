@@ -498,10 +498,13 @@ async function addShopPlans(goods) {
     let verify = [];
     if (unique.length) {
       const stuids = [...new Set(unique.map((p) => String(p.account_stuid || "")).filter(Boolean))];
-      try {
-        const response = await api("/api/shop/verify-login", { method: "POST", body: JSON.stringify({ stuids }) });
-        verify = Array.isArray(response.results) ? response.results : [];
-      } catch { verify = []; }
+      if (stuids.length) {
+        feedback.textContent = "正在校验账号登录态…";
+        try {
+          const response = await api("/api/shop/verify-login", { method: "POST", body: JSON.stringify({ stuids }) });
+          verify = Array.isArray(response.results) ? response.results : [];
+        } catch { verify = []; }
+      }
     }
     return { added: unique.length, skipped, errors, verify };
   }, (overlay) => {
