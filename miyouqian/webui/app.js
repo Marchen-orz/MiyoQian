@@ -104,7 +104,6 @@ let lastLoginStatus = "";
 let activeLoginIndex = null;
 let localLoginPanel = null;
 let loginCountdownTimer = null;
-let loginErrorCollapseTimer = null;
 let editingAccountIndex = null;
 let expandedCloudAccounts = new Set();
 let pushModalProvider = null; // 当前在弹窗里配置的推送通道，null 表示弹窗关闭
@@ -2310,19 +2309,6 @@ function renderLoginSlot(login, options = {}) {
   const slot = document.querySelector(`[data-login-slot="${index}"]`);
   if (!slot) return;
 
-  // 当登录失败且不在运行状态时，5秒后自动折叠
-  if (login.status === "error" && !login.running) {
-    if (loginErrorCollapseTimer) clearTimeout(loginErrorCollapseTimer);
-    loginErrorCollapseTimer = setTimeout(() => {
-      activeLoginIndex = null;
-      renderLoginSlot({ running: false, status: "idle" });
-      loginErrorCollapseTimer = null;
-    }, 5000);
-  } else if (loginErrorCollapseTimer) {
-    clearTimeout(loginErrorCollapseTimer);
-    loginErrorCollapseTimer = null;
-  }
-
   slot.classList.add("active");
   if (login.qr) {
     slot.innerHTML = `
@@ -2335,6 +2321,20 @@ function renderLoginSlot(login, options = {}) {
       </div>
     `;
     slot.querySelector(".qr-refresh-btn")?.addEventListener("click", refreshLoginQr);
+  } else if (login.status === "error") {
+    slot.innerHTML = `
+      <div class="inline-login error">
+        <p>${escapeHtml(login.message || loginStatusText("error"))}</p>
+        <button type="button" class="ghost" data-login-error-close>关闭</button>
+      </div>
+    `;
+    slot.querySelector("[data-login-error-close]")?.addEventListener("click", async () => {
+      await api("/api/login/cancel", { method: "POST", body: "{}" }).catch(() => {});
+      clearLoginCountdown();
+      localLoginPanel = null;
+      activeLoginIndex = null;
+      renderLoginSlot({ running: false, status: "idle" });
+    });
   } else {
     slot.innerHTML = `
       <div class="inline-login pending">

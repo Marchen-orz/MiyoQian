@@ -1436,6 +1436,10 @@ class WebApp:
     def cancel_login(self) -> None:
         with self.lock:
             if not self.login_state.get("running"):
+                if self.login_state.get("status") == "error":
+                    self.login_state = {"running": False, "status": "idle"}
+                    self.log("已清除登录失败状态", "auth")
+                    return
                 raise RuntimeError("当前没有进行中的登录")
             self.login_state.update(
                 {
