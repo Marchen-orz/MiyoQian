@@ -1189,6 +1189,7 @@ class WebApp:
         with self.lock:
             if self.login_state.get("running"):
                 raise RuntimeError("扫码登录正在进行")
+            self._clear_stale_login_error()
         with ApiClient() as client:
             login = self._captcha_login(client)
             result = login.create_captcha(phone, aigis)
@@ -1216,11 +1217,13 @@ class WebApp:
         with self.lock:
             if self.login_state.get("running"):
                 raise RuntimeError("扫码登录正在进行")
+            self._clear_stale_login_error()
         with ApiClient() as client:
             login = self._captcha_login(client)
             token_data = login.login_by_mobile_captcha(phone, captcha, action_type, aigis)
             account_data = self._complete_login_data(login, token_data)
         account = self._save_login_account(account_index, account_snapshot, account_data, draft)
+        self._clear_stale_login_error()
         account_name = display_account_name(account)
         if draft:
             self.log(f"账号 {account_name} 验证码登录成功，等待保存", "auth")
@@ -1268,6 +1271,7 @@ class WebApp:
             account_index, account_payload, draft, REGION_OS
         )
         account = self._save_login_account(account_index, account_snapshot, account_data, draft, REGION_OS)
+        self._clear_stale_login_error()
         account_name = display_account_name(account)
         if draft:
             self.log(f"账号 {account_name} 国际服 cookie 已录入，等待保存", "auth")
@@ -1357,6 +1361,8 @@ class WebApp:
                 url, ticket = login.fetch()
                 qr = make_qr_data_uri(url)
                 with self.lock:
+                    if self._login_generation != generation or self._login_cancel.is_set():
+                        return
                     self.login_state.update(
                         {
                             "status": "waiting",
@@ -1366,12 +1372,17 @@ class WebApp:
                         }
                     )
                 self.log(f"账号 {account_name} 等待扫码登录", "auth")
-                scan = self._wait_with_refresh(login, ticket, timeout, account_name)
+                scan = self._wait_with_refresh(login, ticket, timeout, account_name, generation)
                 if self._login_cancel.is_set():
                     return
                 with self.lock:
+                    if self._login_generation != generation or self._login_cancel.is_set():
+                        return
                     self.login_state.update({"status": "exchanging", "message": "正在获取完整凭证"})
                 account_data = self._complete_login_data(login, scan)
+            with self.lock:
+                if self._login_generation != generation or self._login_cancel.is_set():
+                    return
             account = self._save_login_account(account_index, account_snapshot, account_data, draft)
             with self.lock:
                 account_name = display_account_name(account)
@@ -1402,7 +1413,14 @@ class WebApp:
                     )
             self.log(f"扫码登录失败: {exc}", "auth")
 
-    def _wait_with_refresh(self, login: QRLogin, ticket: str, timeout: int, account_name: str) -> dict[str, str]:
+    def _wait_with_refresh(
+        self,
+        login: QRLogin,
+        ticket: str,
+        timeout: int,
+        account_name: str,
+        generation: int | None = None,
+    ) -> dict[str, str]:
         while True:
             if self._login_cancel.is_set():
                 raise RuntimeError("登录已取消")
@@ -1416,6 +1434,8 @@ class WebApp:
                 url, ticket = login.fetch()
                 qr = make_qr_data_uri(url)
                 with self.lock:
+                    if (generation is not None and self._login_generation != generation) or self._login_cancel.is_set():
+                        raise RuntimeError("登录已取消")
                     self.login_state.update(
                         {
                             "status": "waiting",
@@ -1425,6 +1445,12 @@ class WebApp:
                         }
                     )
 
+    def _clear_stale_login_error(self) -> None:
+        with self.lock:
+            if not self.login_state.get("running") and self.login_state.get("status") == "error":
+                self._login_generation += 1
+                self.login_state = {"running": False, "status": "idle"}
+
     def refresh_login_qr(self) -> None:
         with self.lock:
             if not self.login_state.get("running"):
@@ -1433,23 +1459,24 @@ class WebApp:
                 raise RuntimeError("当前不在等待扫码状态")
         self._qr_refresh.set()
 
-    def cancel_login(self) -> None:
+    def cancel_login(self, only_error: bool = False) -> None:
         with self.lock:
+            if only_error:
+                if not self.login_state.get("running") and self.login_state.get("status") == "error":
+                    self._login_generation += 1
+                    self.login_state = {"running": False, "status": "idle"}
+                    self.log("已清除登录失败状态", "auth")
+                return
             if not self.login_state.get("running"):
                 if self.login_state.get("status") == "error":
+                    self._login_generation += 1
                     self.login_state = {"running": False, "status": "idle"}
                     self.log("已清除登录失败状态", "auth")
                     return
                 raise RuntimeError("当前没有进行中的登录")
-            self.login_state.update(
-                {
-                    "running": False,
-                    "status": "error",
-                    "message": "登录流程已取消",
-                    "qr": "",
-                }
-            )
-        self._login_cancel.set()
+            self._login_generation += 1
+            self._login_cancel.set()
+            self.login_state = {"running": False, "status": "idle"}
         self.log("登录流程已取消", "auth")
 
     # ------------------------------------------------------------------
@@ -2281,7 +2308,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True})
                 return
             if path == "/api/login/cancel":
-                self.app.cancel_login()
+                only_error = bool(payload.get("only_error")) if isinstance(payload, dict) else False
+                self.app.cancel_login(only_error=only_error)
                 self.send_json({"ok": True})
                 return
             if path == "/api/shop/exchange":

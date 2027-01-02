@@ -103,6 +103,8 @@ let isSavingConfig = false;
 let lastLoginStatus = "";
 let activeLoginIndex = null;
 let localLoginPanel = null;
+let serverLoginState = { running: false, status: "idle" };
+let pendingLoginErrorDismiss = null;
 let loginCountdownTimer = null;
 let editingAccountIndex = null;
 let expandedCloudAccounts = new Set();
@@ -1648,22 +1650,40 @@ function renderAccounts() {
   document.querySelectorAll("[data-cancel-account]").forEach((button) => {
     button.addEventListener("click", async () => {
       const index = Number(button.dataset.cancelAccount);
-      if (activeLoginIndex === index) {
+      const isDraft = Boolean(config.accounts[index]?._draft);
+      const serverIndex = serverLoginState.account_index ?? activeLoginIndex;
+      if (
+        activeLoginIndex === index ||
+        (serverLoginState.running && serverIndex === index) ||
+        (!serverLoginState.running &&
+          serverLoginState.status === "error" &&
+          serverIndex !== null &&
+          (serverIndex === index || (isDraft && serverIndex > index)))
+      ) {
+        serverLoginState = { running: false, status: "idle" };
         await api("/api/login/cancel", { method: "POST", body: "{}" }).catch(() => {});
-        clearLoginCountdown();
-        localLoginPanel = null;
-        activeLoginIndex = null;
+        if (localLoginPanel?.account_index === index) {
+          clearLoginCountdown();
+          localLoginPanel = null;
+        }
+        if (activeLoginIndex === index) activeLoginIndex = null;
         renderLoginSlot({ running: false, status: "idle" });
       }
-      if (config.accounts[index]?._draft) {
+      if (isDraft) {
         config.accounts.splice(index, 1);
         editingAccountIndex = null;
-        activeLoginIndex = null;
-        clearLoginCountdown();
-        localLoginPanel = null;
+        if (activeLoginIndex === index) activeLoginIndex = null;
+        else if (activeLoginIndex !== null && activeLoginIndex > index)
+          activeLoginIndex -= 1;
+        if (localLoginPanel?.account_index === index) {
+          clearLoginCountdown();
+          localLoginPanel = null;
+        } else if (localLoginPanel && localLoginPanel.account_index > index) {
+          localLoginPanel.account_index -= 1;
+        }
         expandedCloudAccounts = shiftExpandedCloudAccounts(index);
         renderAccounts();
-        renderLoginSlot({ running: false, status: "idle" });
+        renderLoginSlot(serverLoginState);
         return;
       }
       editingAccountIndex = null;
@@ -1683,19 +1703,40 @@ function renderAccounts() {
   document.querySelectorAll("[data-remove]").forEach((button) => {
     button.addEventListener("click", async () => {
       const index = Number(button.dataset.remove);
-      if (activeLoginIndex === index) {
+      const serverIndex = serverLoginState.account_index ?? activeLoginIndex;
+      if (
+        activeLoginIndex === index ||
+        (serverLoginState.running && serverIndex === index) ||
+        (!serverLoginState.running &&
+          serverLoginState.status === "error" &&
+          serverIndex !== null &&
+          serverIndex >= index)
+      ) {
+        serverLoginState = { running: false, status: "idle" };
         await api("/api/login/cancel", { method: "POST", body: "{}" }).catch(() => {});
-        clearLoginCountdown();
-        localLoginPanel = null;
-        activeLoginIndex = null;
+        if (localLoginPanel?.account_index === index) {
+          clearLoginCountdown();
+          localLoginPanel = null;
+        }
+        if (activeLoginIndex === index) activeLoginIndex = null;
         renderLoginSlot({ running: false, status: "idle" });
       }
       const [removed] = config.accounts.splice(index, 1);
       if (editingAccountIndex === index) editingAccountIndex = null;
       if (editingAccountIndex !== null && editingAccountIndex > index)
         editingAccountIndex -= 1;
+      if (activeLoginIndex === index) activeLoginIndex = null;
+      else if (activeLoginIndex !== null && activeLoginIndex > index)
+        activeLoginIndex -= 1;
+      if (localLoginPanel?.account_index === index) {
+        clearLoginCountdown();
+        localLoginPanel = null;
+      } else if (localLoginPanel && localLoginPanel.account_index > index) {
+        localLoginPanel.account_index -= 1;
+      }
       expandedCloudAccounts = shiftExpandedCloudAccounts(index);
       renderAccounts();
+      renderLoginSlot(serverLoginState);
       if (!removed?._draft) {
         autoSaveConfig()
           .then(refreshShopPlans)
@@ -2219,7 +2260,12 @@ async function refreshStatus() {
     refreshAccountBalances();
   }
   balanceTasksRunning = tasksRunning;
-  const login = status.login || {};
+  const rawLogin = status.login || {};
+  const login =
+    pendingLoginErrorDismiss && !rawLogin.running && rawLogin.status === "error"
+      ? { running: false, status: "idle" }
+      : rawLogin;
+  serverLoginState = login;
   const logs = status.logs || [];
   const accounts = config?.accounts || [];
   const loggedIn = accounts.filter((account) => account.stuid).length;
@@ -2279,8 +2325,41 @@ function isEditingShopConfig() {
   );
 }
 
+function dismissLoginError() {
+  serverLoginState = { running: false, status: "idle" };
+  if (pendingLoginErrorDismiss) return pendingLoginErrorDismiss;
+  const request = api("/api/login/cancel", {
+    method: "POST",
+    body: JSON.stringify({ only_error: true }),
+  })
+    .catch(() => {})
+    .finally(() => {
+      if (pendingLoginErrorDismiss === request) {
+        pendingLoginErrorDismiss = null;
+      }
+    });
+  pendingLoginErrorDismiss = request;
+  return request;
+}
+
+function dismissLoginErrorIfNeeded() {
+  if (!serverLoginState.running && serverLoginState.status === "error") {
+    return dismissLoginError();
+  }
+  return Promise.resolve();
+}
+
 function renderLoginSlot(login, options = {}) {
-  const hasServerPanel = Boolean(login.running || login.qr || login.status === "error");
+  const isErrorPanel =
+    !login.running && !login.qr && login.status === "error" && !pendingLoginErrorDismiss;
+  const index = login.account_index ?? activeLoginIndex ?? -1;
+  const targetSlot = document.querySelector(`[data-login-slot="${index}"]`);
+  if (isErrorPanel && !targetSlot) {
+    dismissLoginError();
+  }
+  const hasServerPanel = Boolean(
+    login.running || login.qr || (isErrorPanel && !localLoginPanel && targetSlot),
+  );
   if (!hasServerPanel && localLoginPanel && !options.forceLocal) {
     const existingSlot = document.querySelector(
       `[data-login-slot="${localLoginPanel.account_index}"]`,
@@ -2305,8 +2384,7 @@ function renderLoginSlot(login, options = {}) {
   if (!hasServerPanel) {
     return;
   }
-  const index = login.account_index ?? activeLoginIndex ?? -1;
-  const slot = document.querySelector(`[data-login-slot="${index}"]`);
+  const slot = targetSlot;
   if (!slot) return;
 
   slot.classList.add("active");
@@ -2329,11 +2407,12 @@ function renderLoginSlot(login, options = {}) {
       </div>
     `;
     slot.querySelector("[data-login-error-close]")?.addEventListener("click", async () => {
-      await api("/api/login/cancel", { method: "POST", body: "{}" }).catch(() => {});
       clearLoginCountdown();
       localLoginPanel = null;
       activeLoginIndex = null;
+      const pending = dismissLoginError();
       renderLoginSlot({ running: false, status: "idle" });
+      await pending;
     });
   } else {
     slot.innerHTML = `
@@ -2639,6 +2718,7 @@ async function showLoginMethods(accountIndex) {
     showCookieLogin(accountIndex);
     return;
   }
+  dismissLoginErrorIfNeeded();
   clearLoginCountdown();
   lastLoginStatus = "";
   activeLoginIndex = accountIndex;
@@ -2647,6 +2727,7 @@ async function showLoginMethods(accountIndex) {
 }
 
 function showCaptchaLogin(accountIndex) {
+  dismissLoginErrorIfNeeded();
   clearLoginCountdown();
   localLoginPanel = {
     account_index: accountIndex,
@@ -2664,6 +2745,7 @@ function showCaptchaLogin(accountIndex) {
 }
 
 function showCookieLogin(accountIndex) {
+  dismissLoginErrorIfNeeded();
   clearLoginCountdown();
   lastLoginStatus = "";
   localLoginPanel = {
@@ -3077,13 +3159,18 @@ async function startLogin(accountIndex) {
   activeLoginIndex = accountIndex;
   clearLoginCountdown();
   localLoginPanel = null;
-  renderLoginSlot({
+  const startingState = {
     running: true,
     account_index: accountIndex,
     status: "starting",
     message: "正在生成二维码",
-  });
+  };
+  serverLoginState = startingState;
+  renderLoginSlot(startingState);
   try {
+    if (pendingLoginErrorDismiss) {
+      await pendingLoginErrorDismiss;
+    }
     await api("/api/login/start", {
       method: "POST",
       body: JSON.stringify({
@@ -3096,6 +3183,7 @@ async function startLogin(accountIndex) {
     showToast("登录流程已启动");
     await refreshStatus();
   } catch (error) {
+    serverLoginState = { running: false, status: "idle" };
     activeLoginIndex = null;
     renderLoginSlot({});
     throw error;

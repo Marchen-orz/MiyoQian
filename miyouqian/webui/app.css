@@ -2196,9 +2196,11 @@ a.star-modal-cta svg {
 
 .inline-login.error {
   grid-template-columns: minmax(0, 1fr) auto;
+  justify-items: stretch;
 }
 
 .inline-login.error p {
+  margin: 0;
   color: var(--danger);
 }
 
