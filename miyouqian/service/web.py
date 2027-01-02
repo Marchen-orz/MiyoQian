@@ -1917,8 +1917,9 @@ def ensure_push_channel(config: dict[str, Any], provider: str) -> dict[str, Any]
 
 
 PRESERVED_CHANNEL_SECRETS = frozenset({
-    "client_secret", "secret", "token", "access_token", "sendkey", "smtp_password",
+    "client_secret", "secret", "token", "access_token", "sendkey", "smtp_password", "webhook",
 })
+
 
 def preserve_push_channel_secrets(old_config: dict[str, Any], new_config: dict[str, Any]) -> None:
     old_channels = {
@@ -2046,6 +2047,7 @@ def is_sensitive_config_path(path: str) -> bool:
         "mid",
         "token",
         "tokens",
+        "sendkey",
         "webhook",
         "userkey",
         "api_key",
