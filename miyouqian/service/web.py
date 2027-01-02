@@ -1916,6 +1916,10 @@ def ensure_push_channel(config: dict[str, Any], provider: str) -> dict[str, Any]
     return channel
 
 
+PRESERVED_CHANNEL_SECRETS = frozenset({
+    "client_secret", "secret", "token", "access_token", "sendkey", "smtp_password",
+})
+
 def preserve_push_channel_secrets(old_config: dict[str, Any], new_config: dict[str, Any]) -> None:
     old_channels = {
         str(channel.get("provider") or ""): channel
@@ -1934,8 +1938,12 @@ def preserve_push_channel_secrets(old_config: dict[str, Any], new_config: dict[s
         old_channel = old_channels.get(provider)
         if not old_channel:
             continue
+        # 只回填真正的凭据字段；group_openid/user_openid 等可清空字段必须允许置空，
+        # 否则 Web 端清空群 ID 会被旧值覆盖并误判为「无变动」。
         for key, value in old_channel.items():
-            if key not in channel or channel.get(key) in (None, ""):
+            if key in PRESERVED_CHANNEL_SECRETS and (
+                key not in channel or channel.get(key) in (None, "")
+            ):
                 channel[key] = value
 
 
